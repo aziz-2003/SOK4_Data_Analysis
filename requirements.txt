@@ -2,6 +2,7 @@ pandas
 numpy
 requests
 beautifulsoup4
+lxml
 nltk
 scikit-learn
 matplotlib

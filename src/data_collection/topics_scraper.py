@@ -4,16 +4,17 @@ import requests
 import time
 from src.utils.helpers import has_at_least_n_replies
 
-def scrape_topics():
+def scrape_topics(max_topics=100, out_path=r"data/topics.csv"):
     headers = {
         "User-Agent": "SO4K student research project"
     }
 
     clean_rows = []
+    seen_links = set()
     page_number = 1
     id=0
 
-    while len(clean_rows)<100:
+    while len(clean_rows)<max_topics:
         url = f"https://scratch.mit.edu/discuss/7/?page={page_number}"
 
         print("table_lenght:", len(clean_rows))
@@ -32,6 +33,10 @@ def scrape_topics():
         for row in rows:
             title_cell = row.find("td", class_="tcl")
             link=row.find('a')["href"]
+            # a thread bumped by a new reply can re-appear on a later page; skip dups
+            if link in seen_links:
+                continue
+            seen_links.add(link)
             replies_cell = row.find("td", class_="tc2")
             views_cell = row.find("td", class_="tc3")
             last_post_cell = row.find("td", class_="tcr")
@@ -48,7 +53,7 @@ def scrape_topics():
                 "last_post_date": last_post[0].strip(),
                 "last_user": last_post[1].strip() if len(last_post) > 1 else None,
             }
-            if len(clean_rows)>=100:
+            if len(clean_rows)>=max_topics:
                 break
             clean_rows.append(clean_row)
             id+= 1
@@ -56,4 +61,5 @@ def scrape_topics():
         time.sleep(1.5)
 
     df = pd.DataFrame(clean_rows)
-    df.to_csv(r"data/topics.csv", index=False)
+    df.to_csv(out_path, index=False)
+    return df
