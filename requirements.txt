@@ -2,8 +2,10 @@ pandas
 numpy
 requests
 beautifulsoup4
+lxml
 nltk
 scikit-learn
+anthropic
 matplotlib
 seaborn
 wordcloud

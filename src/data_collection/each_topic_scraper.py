@@ -1,3 +1,5 @@
+import time
+
 import pandas as pd
 import requests
 from bs4 import BeautifulSoup
@@ -5,11 +7,11 @@ from bs4 import BeautifulSoup
 from src.utils.helpers import extract_clean_post_text
 
 
-def scrape_each_topic():
+def scrape_each_topic(topics_path=r"data/topics.csv", out_path=r"data/each_topic.csv"):
     headers = {
         "User-Agent": "SO4K student research project"
     }
-    topics = pd.read_csv(r"data/topics.csv")
+    topics = pd.read_csv(topics_path)
     user_text = []
 
     for topic_id, link in zip(topics["topic_id"], topics["link"]):
@@ -57,8 +59,9 @@ def scrape_each_topic():
                 post_order += 1
 
             page_number += 1
+            time.sleep(1.5)
 
     posts_table = pd.DataFrame(user_text).sort_values(by=["topic_id"])
-    posts_table.to_csv(r"data/each_topic.csv", index=False)
+    posts_table.to_csv(out_path, index=False)
 
     return posts_table

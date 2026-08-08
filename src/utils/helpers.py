@@ -5,6 +5,77 @@ import random
 import requests
 from bs4 import BeautifulSoup
 
+from src import config
+
+
+# ---------------------------------------------------------------------------
+# Text normalization + rule-matching helpers (shared by all labelers)
+# ---------------------------------------------------------------------------
+
+# Curly quotes / dashes that show up in scraped forum text -> ASCII equivalents.
+_PUNCT_MAP = {
+    "’": "'", "‘": "'", "“": '"', "”": '"',
+    "–": "-", "—": "-", "…": "...",
+}
+_PUNCT_RE = re.compile("|".join(re.escape(k) for k in _PUNCT_MAP))
+
+_RE_REPEAT_PUNCT = re.compile(config.FRUSTRATION_REPEAT_PUNCT)
+_RE_ELONGATION = re.compile(config.FRUSTRATION_ELONGATION)
+_RE_CAPS = re.compile(config.FRUSTRATION_CAPS)
+
+# Strip rendered Scratch code blocks: [Scratch code] ... [/Scratch code]
+_OPEN, _CLOSE = config.CODE_BLOCK_MARKERS
+_RE_CODE_BLOCK = re.compile(
+    re.escape(_OPEN) + r".*?" + re.escape(_CLOSE), re.DOTALL
+)
+
+
+def normalize_text(text):
+    """Lowercase + straighten curly quotes for stable phrase matching.
+
+    Caps-lock detection uses the ORIGINAL text, so keep the raw string too
+    when a labeler needs both.
+    """
+    if text is None or (isinstance(text, float)):
+        return ""
+    text = _PUNCT_RE.sub(lambda m: _PUNCT_MAP[m.group()], str(text))
+    return text.lower()
+
+
+def matched_phrases(normalized_text, phrases):
+    """Return the subset of `phrases` that occur in already-normalized text."""
+    return [p for p in phrases if p in normalized_text]
+
+
+def detect_frustration(text):
+    """Binary frustration detector: phrase hit OR punctuation/caps/elongation.
+
+    `text` is the RAW post text (caps-lock check needs original casing).
+    Scratch code blocks are stripped first so code punctuation / caps don't
+    read as emotion. Returns (is_frustration: bool, reasons: list[str]).
+    """
+    if text is None or isinstance(text, float):
+        return False, []
+
+    raw = _RE_CODE_BLOCK.sub(" ", str(text))
+    norm = normalize_text(raw)
+    reasons = []
+
+    hits = matched_phrases(norm, config.FRUSTRATION_PHRASES)
+    if hits:
+        reasons.append("phrase:" + ";".join(hits[:3]))
+
+    if _RE_REPEAT_PUNCT.search(raw):
+        reasons.append("repeat_punct")
+    if _RE_ELONGATION.search(raw):
+        reasons.append("elongation")
+    # a lone caps token is usually a technical term / single emphasis, not
+    # shouting -> require multiple caps runs
+    if len(_RE_CAPS.findall(raw)) >= config.FRUSTRATION_CAPS_MIN_RUNS:
+        reasons.append("caps")
+
+    return (len(reasons) > 0), reasons
+
 def has_at_least_n_replies(row,n):
     replies_cell = row.find("td", class_="tc2")
 
