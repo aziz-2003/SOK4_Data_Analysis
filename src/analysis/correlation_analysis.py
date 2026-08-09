@@ -26,7 +26,7 @@ from src.analysis.commun_problems import PROBLEM_TOPIC_LABELS, REQUEST_TYPE_LABE
 EMOTION_LABELS = config.EMOTION_LABELS + [config.EMOTION_FALLBACK]
 
 OUTCOMES = ["solved", "unsolved", "unclear"]
-REPLY_TYPE_LABELS = list(config.REPLY_TYPE_RULES.keys()) + [config.REPLY_TYPE_FALLBACK]
+REPLY_TYPE_LABELS = config.REPLY_TYPE_LABELS
 
 
 def _order(df_index):

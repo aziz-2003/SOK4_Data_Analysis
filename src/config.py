@@ -114,6 +114,27 @@ CLARIFICATION_STRONG = [
 # Label used when no reply-type rule fires.
 REPLY_TYPE_FALLBACK = "Off-topic / Unclear"
 
+# A sixth label, beyond the paper's five, assigned STRUCTURALLY rather than by
+# phrase: a reply written by the thread's own author.
+#
+# The paper's five labels all describe support *given to* the asker, but 32% of
+# replies in this corpus are the asker talking back — clarifying the question,
+# answering a helper, reporting whether a fix worked, posting their browser
+# version. Those posts have no support type because they are not support, and
+# folding them into "Off-topic / Unclear" both overstated that category (61% of
+# OP replies landed there, against 36% of everyone else's) and hid a real
+# feature of how children use the forum.
+#
+# Additive, not exclusive: an OP reply can still carry a support label, since
+# askers do sometimes answer their own question or help a later reader.
+REPLY_TYPE_OP_FOLLOWUP = "OP Follow-up"
+
+# Canonical label order, used by the pipeline, the correlation tables and the
+# plots so the six labels stay in one place.
+REPLY_TYPE_LABELS = (
+    list(REPLY_TYPE_RULES.keys()) + [REPLY_TYPE_OP_FOLLOWUP, REPLY_TYPE_FALLBACK]
+)
+
 # Very short / low-content replies routed straight to Off-topic / Unclear
 # (the paper flags "+1", "same issue"-style noise). Compared after normalize.
 SHORT_REPLY_TOKENS = {

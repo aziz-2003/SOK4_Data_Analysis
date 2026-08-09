@@ -29,7 +29,7 @@ from src.analysis.commun_problems import (
     label_all_problems, PROBLEM_TOPIC_LABELS, REQUEST_TYPE_LABELS,
 )
 
-REPLY_TYPE_LABELS = list(config.REPLY_TYPE_RULES.keys()) + [config.REPLY_TYPE_FALLBACK]
+REPLY_TYPE_LABELS = config.REPLY_TYPE_LABELS
 EMOTION_LABELS = config.EMOTION_LABELS + [config.EMOTION_FALLBACK]
 
 

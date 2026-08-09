@@ -102,6 +102,19 @@ def label_all_reply_types(posts_df, labeler=None):
             evidence_col.append({})
             continue
         labels, evidence = labeler(row["post"])
+
+        # OP Follow-up is structural — it depends on who wrote the reply, not on
+        # its wording, so it is applied here rather than inside the text
+        # labeler. It replaces a bare fallback (an OP reply with no support
+        # content is a follow-up, not off-topic noise) and is added alongside
+        # any support label that did fire.
+        if row.get("is_op_post"):
+            if labels == [config.REPLY_TYPE_FALLBACK]:
+                labels = [config.REPLY_TYPE_OP_FOLLOWUP]
+            else:
+                labels = labels + [config.REPLY_TYPE_OP_FOLLOWUP]
+            evidence = {**evidence, config.REPLY_TYPE_OP_FOLLOWUP: ["[thread author]"]}
+
         labels_col.append(labels)
         evidence_col.append(evidence)
     df["reply_types"] = labels_col
