@@ -13,7 +13,11 @@ Output columns:
   user, post, post_order, reply_to, is_initial_post, is_op_post
 """
 
+import re
+
 import pandas as pd
+
+_RE_URL = re.compile(r"https?://\S+|www\.\S+")
 
 
 def load_structured_posts(
@@ -35,11 +39,29 @@ def load_structured_posts(
     )
 
     posts["post"] = posts["post"].fillna("").astype(str)
+
+    # Paper §3.2: "remove unnecessary formatting, links, duplicated content, and
+    # empty or very short posts". URLs are stripped from the text (they add no
+    # topical or emotional signal and otherwise dominate the frequent-term
+    # counts); posts left with no words at all are dropped. Posts of one or two
+    # words are KEPT — "thanks", "Nice!", "bump" are short but carry exactly the
+    # outcome/emotion signal the labelers look for, and the reply-type labeler
+    # already routes them via SHORT_REPLY_TOKENS.
+    posts["post"] = posts["post"].str.replace(_RE_URL, " ", regex=True)
+    posts["post"] = posts["post"].str.replace(r"\s+", " ", regex=True).str.strip()
+    posts = posts[posts["post"].str.split().str.len() > 0].copy()
+
     posts = posts.sort_values(["topic_id", "post_order"]).reset_index(drop=True)
 
-    # initial post = smallest post_order within the thread
-    first_order = posts.groupby("topic_id")["post_order"].transform("min")
-    posts["is_initial_post"] = posts["post_order"] == first_order
+    # Initial post = the FIRST ROW of the thread once sorted, not every row
+    # whose post_order equals the minimum. Comparing against the min flagged
+    # one row per page in multi-page threads (the old scraper restarted
+    # post_order on each page), which duplicated threads downstream in every
+    # per-thread frame. Selecting a single index makes that impossible even if
+    # post_order is ever non-unique again.
+    posts["is_initial_post"] = False
+    first_idx = posts.groupby("topic_id").head(1).index
+    posts.loc[first_idx, "is_initial_post"] = True
     posts["is_op_post"] = posts["user"] == posts["poster"]
 
     return posts

@@ -104,6 +104,25 @@ def plot_reply_type_solved_rate(thread_features, out_dir="data/results"):
     return path
 
 
+def plot_emotion_by_outcome(thread_features, out_dir="data/results"):
+    """RQ3: share of threads in each outcome showing each emotion."""
+    _ensure(out_dir)
+    df = ca.emotion_presence_by_outcome(thread_features).set_index("emotion")
+    cols = [o for o in ca.OUTCOMES if o in df.columns]
+    ax = df[cols].plot(kind="bar", figsize=(9, 5),
+                       color=[OUTCOME_COLORS[o] for o in cols])
+    ax.set_title("Emotional expressions by thread outcome")
+    ax.set_ylabel("share of threads showing the emotion")
+    ax.set_xlabel("emotion")
+    plt.xticks(rotation=20, ha="right")
+    plt.legend(title="outcome")
+    plt.tight_layout()
+    path = f"{out_dir}/emotion_by_outcome.png"
+    plt.savefig(path, dpi=120)
+    plt.close()
+    return path
+
+
 def plot_frustration_by_outcome(thread_features, out_dir="data/results"):
     _ensure(out_dir)
     data = ca.frustration_by_outcome(thread_features, normalize=True)
@@ -144,6 +163,7 @@ def plot_all(thread_features, out_dir="data/results"):
         plot_problem_topic_replies(thread_features, out_dir),
         plot_reply_type_by_outcome(thread_features, out_dir),
         plot_reply_type_solved_rate(thread_features, out_dir),
+        plot_emotion_by_outcome(thread_features, out_dir),
         plot_frustration_by_outcome(thread_features, out_dir),
         plot_replies_by_outcome(thread_features, out_dir),
     ]

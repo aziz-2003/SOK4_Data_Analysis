@@ -115,6 +115,38 @@ def detect_frustration(text):
 
     return (len(reasons) > 0), reasons
 
+def detect_emotions(text):
+    """RQ3 emotion labeling: multi-label over the paper's four categories.
+
+    Returns (labels: list[str], reasons: dict[label -> list[str]]). A post that
+    matches nothing gets the Unclear / Neutral fallback. Scratch code blocks are
+    stripped first, same as for frustration — punctuation and caps inside
+    rendered code are not emotional signals.
+    """
+    if text is None or isinstance(text, float):
+        return [config.EMOTION_FALLBACK], {}
+
+    raw = _RE_CODE_BLOCK.sub(" ", str(text))
+    norm = normalize_text(raw)
+    labels = {}
+
+    hits = matched_keywords(norm, config.CONFUSION_PHRASES)
+    if hits:
+        labels["Confusion"] = hits
+
+    is_frust, why = detect_frustration(text)
+    if is_frust:
+        labels["Frustration"] = why
+
+    hits = matched_keywords(norm, config.GRATITUDE_PHRASES)
+    if hits:
+        labels["Gratitude / Positive Reaction"] = hits
+
+    if not labels:
+        return [config.EMOTION_FALLBACK], {}
+    return list(labels.keys()), labels
+
+
 def has_at_least_n_replies(row,n):
     replies_cell = row.find("td", class_="tc2")
 

@@ -123,7 +123,53 @@ SHORT_REPLY_TOKENS = {
 SHORT_REPLY_MAX_WORDS = 3  # replies at/under this word count with no rule hit
 
 # ---------------------------------------------------------------------------
-# 3. FRUSTRATION signals (binary: Frustration / No Frustration)
+# 3. EMOTION signals (RQ3, 4 labels)
+# ---------------------------------------------------------------------------
+# The paper's four categories: Confusion, Frustration, Gratitude / Positive
+# Reaction, and Unclear / Neutral as the fallback. Applied to EVERY post
+# (initial post and replies), then counted per thread so emotional patterns can
+# be compared across solved / unsolved / unclear threads.
+#
+# Multi-label, like reply-type. The paper says a message is "assigned one of
+# the following labels", but a single post routinely shows two ("why is this
+# still not working???" is confusion AND frustration), and forcing a single
+# label would need an arbitrary tie-break. Thread-level aggregation is what the
+# paper actually uses ("a thread may contain two confusion signals, one
+# frustration signal, and one gratitude signal") and that counts signals, which
+# works the same either way.
+#
+# Confusion and gratitude are matched on WORD BOUNDARIES; frustration keeps
+# substring matching because its rules were already checked against the manual
+# gold labels and changing the matcher would invalidate that agreement score.
+
+# Cues the paper names for confusion: "why", "how do I", "I don't understand",
+# "what should I do?", plus general uncertainty.
+CONFUSION_PHRASES = [
+    "why", "how do i", "how can i", "how would i", "how do you", "how to",
+    "i don't understand", "i dont understand", "don't understand",
+    "dont understand", "i'm confused", "im confused", "confused", "confusing",
+    "not sure", "i'm not sure", "im not sure", "no idea", "i don't know",
+    "i dont know", "don't know how", "dont know how", "what should i do",
+    "what do i do", "what am i doing wrong", "what's wrong", "whats wrong",
+    "does anyone know", "any idea", "can't figure out", "cant figure out",
+    "figure out", "is it possible", "i'm stuck", "im stuck", "stuck",
+]
+
+# Cues the paper names for gratitude / positive reaction: "thanks", "finally",
+# "yay", "it works now".
+GRATITUDE_PHRASES = [
+    "thanks", "thank you", "thx", "tysm", "finally", "yay", "yes it works",
+    "it works now", "works now", "it worked", "that worked", "perfect",
+    "awesome", "amazing", "great", "nice", "appreciate it", "much appreciated",
+    "you're the best", "youre the best", "lifesaver", "life saver",
+    "that helped", "helped a lot", "glad", "no problem", "happy to help",
+]
+
+EMOTION_LABELS = ["Confusion", "Frustration", "Gratitude / Positive Reaction"]
+EMOTION_FALLBACK = "Unclear / Neutral"
+
+# ---------------------------------------------------------------------------
+# 3b. FRUSTRATION signals (one of the four emotion labels above)
 # ---------------------------------------------------------------------------
 # Phrase hits OR any of the regex patterns in helpers (repeated punctuation,
 # letter elongation, caps-lock shouting) mark a post as Frustration.
