@@ -4,15 +4,24 @@ import requests
 import time
 from src.utils.helpers import has_at_least_n_replies
 
-def scrape_topics(max_topics=100, out_path=r"data/topics.csv", min_replies=0):
+def scrape_topics(max_topics=100, out_path=r"data/topics.csv", min_replies=5):
     """Collect thread rows from the Help with Scripts subforum.
 
-    min_replies=0 by default. The earlier hard-coded threshold of 5 conditioned
-    the sample on reply count, which is a dependent variable in RQ1 ("how do
-    problem types differ in number of replies") and RQ2 — it truncated the
-    distribution and removed every unanswered thread, i.e. exactly the
-    questions whose problem types matter most. Keep it at 0 unless a specific
-    analysis needs discussion-bearing threads only.
+    min_replies=5 is the study's deliberate scope: we analyse threads that
+    actually produced a discussion, since RQ2 is about the support children give
+    each other and a thread with no replies contains none.
+
+    It is a real limitation and belongs in the write-up, not just here. Because
+    the sample is conditioned on reply count, and reply count is also a
+    dependent variable in RQ1 ("how do problem types differ in number of
+    replies"), the reply distribution is truncated from below: per-topic means
+    cannot drop under 5, and differences between topics are compressed. Threads
+    nobody answered are absent entirely, so the corpus cannot say which problems
+    get ignored, and the solved rates sit above the forum's true rate because
+    unanswered threads would count as unsolved or unclear.
+
+    Pass min_replies=0 to collect an unfiltered sample if that question is ever
+    taken up.
     """
     headers = {
         "User-Agent": "SO4K student research project"
