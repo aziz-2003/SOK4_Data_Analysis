@@ -12,6 +12,8 @@ Provides:
   reply_type_by_outcome        counts of reply-types grouped by outcome
   reply_type_solved_rate       per reply-type: solved-rate among threads that
                                contain that reply-type (the headline question)
+  emotion_by_outcome           RQ3: emotion signal counts x outcome
+  emotion_presence_by_outcome  RQ3: share of threads showing each emotion
   frustration_by_outcome       thread frustration presence x outcome
   replies_by_outcome           reply-count distribution per outcome
 """
@@ -21,12 +23,32 @@ import pandas as pd
 from src import config
 from src.analysis.commun_problems import PROBLEM_TOPIC_LABELS, REQUEST_TYPE_LABELS
 
+EMOTION_LABELS = config.EMOTION_LABELS + [config.EMOTION_FALLBACK]
+
 OUTCOMES = ["solved", "unsolved", "unclear"]
 REPLY_TYPE_LABELS = list(config.REPLY_TYPE_RULES.keys()) + [config.REPLY_TYPE_FALLBACK]
 
 
 def _order(df_index):
     return [o for o in OUTCOMES if o in list(df_index)]
+
+
+def wilson_ci(successes, n, z=1.96):
+    """95% Wilson score interval for a proportion.
+
+    Reported next to every solved rate because the per-group denominators here
+    are small (7-32 threads): "Clones is 50% solved" is 6 threads out of 12, and
+    a bare percentage invites reading that as a finding. Wilson rather than the
+    normal approximation because it stays inside [0, 1] at these sample sizes.
+    No scipy dependency — z is the fixed 95% constant.
+    """
+    if n == 0:
+        return (0.0, 0.0)
+    p = successes / n
+    denom = 1 + z**2 / n
+    centre = (p + z**2 / (2 * n)) / denom
+    margin = (z * ((p * (1 - p) / n + z**2 / (4 * n**2)) ** 0.5)) / denom
+    return (round(max(0.0, centre - margin), 3), round(min(1.0, centre + margin), 3))
 
 
 def _label_group_summary(thread_features, labels, prefix, name):
@@ -52,6 +74,9 @@ def _label_group_summary(thread_features, labels, prefix, name):
         vc = sub["outcome"].value_counts(normalize=True) if n else pd.Series(dtype=float)
         for o in OUTCOMES:
             row[f"{o}_rate"] = round(float(vc.get(o, 0.0)), 3)
+        n_solved = int((sub["outcome"] == "solved").sum()) if n else 0
+        lo, hi = wilson_ci(n_solved, n)
+        row["solved_ci95"] = f"[{lo:.2f}, {hi:.2f}]"
         row["mean_replies"] = round(float(sub["n_replies"].mean()), 2) if n else 0.0
         row["median_replies"] = float(sub["n_replies"].median()) if n else 0.0
         row["total_replies"] = int(sub["n_replies"].sum()) if n else 0
@@ -118,6 +143,39 @@ def reply_type_solved_rate(thread_features):
     return pd.DataFrame(rows)
 
 
+def emotion_by_outcome(thread_features, normalize=False):
+    """RQ3: emotion-signal counts per thread, grouped by outcome.
+
+    Rows = emotion label, cols = outcome. normalize=True gives the share of an
+    outcome's emotion signals that fall in each category, which is what makes
+    solved and unsolved threads comparable despite unsolved threads being
+    longer.
+    """
+    n_cols = [f"n_{label}" for label in EMOTION_LABELS]
+    grouped = thread_features.groupby("outcome")[n_cols].sum().T
+    grouped.index = [c[2:] for c in grouped.index]
+    grouped = grouped.reindex(columns=_order(grouped.columns), fill_value=0)
+    if normalize:
+        grouped = grouped.div(grouped.sum(axis=0), axis=1).fillna(0).round(3)
+    return grouped
+
+
+def emotion_presence_by_outcome(thread_features):
+    """RQ3: share of threads in each outcome that contain at least one signal
+    of each emotion. Length-independent, unlike raw signal counts."""
+    rows = []
+    for label in EMOTION_LABELS:
+        col = f"has_{label}"
+        if col not in thread_features.columns:
+            continue
+        row = {"emotion": label}
+        for outcome in _order(thread_features["outcome"].unique()):
+            sub = thread_features[thread_features["outcome"] == outcome]
+            row[outcome] = round(float(sub[col].mean()), 3) if len(sub) else 0.0
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def frustration_by_outcome(thread_features, normalize=False):
     """Thread-level frustration presence x outcome cross-tab."""
     ct = pd.crosstab(
@@ -149,6 +207,9 @@ def summary(thread_features):
         "reply_type_by_outcome": reply_type_by_outcome(thread_features),
         "reply_type_by_outcome_norm": reply_type_by_outcome(thread_features, normalize=True),
         "reply_type_solved_rate": reply_type_solved_rate(thread_features),
+        "emotion_by_outcome": emotion_by_outcome(thread_features),
+        "emotion_by_outcome_norm": emotion_by_outcome(thread_features, normalize=True),
+        "emotion_presence_by_outcome": emotion_presence_by_outcome(thread_features),
         "frustration_by_outcome": frustration_by_outcome(thread_features),
         "replies_by_outcome": replies_by_outcome(thread_features),
     }

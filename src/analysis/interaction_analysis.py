@@ -30,6 +30,14 @@ def label_reply_type(text):
 
     labels_evidence = _match_labels(norm)
 
+    # Structural rule 1: a reply that posts a Scratch script IS concrete help,
+    # whatever its prose says. Phrase rules miss these entirely — many such
+    # replies are code with no sentence around it at all.
+    if config.CODE_BLOCK_MARKERS[0].lower() in norm:
+        cs = "Concrete Suggestion"
+        merged = labels_evidence.get(cs, []) + ["[code block]"]
+        labels_evidence[cs] = list(dict.fromkeys(merged))
+
     # Clarification Question: two independent trigger paths.
     #   strong phrases  -> count as a question regardless of '?'
     #   regular phrases -> only count when a '?' is present
@@ -40,6 +48,15 @@ def label_reply_type(text):
         labels_evidence[cq] = list(dict.fromkeys(merged))  # de-dup, keep order
     elif cq in labels_evidence and "?" not in norm:
         labels_evidence.pop(cq)
+
+    # Structural rule 2: an otherwise-unmatched reply that asks a question is a
+    # clarification question. The phrase list only covers the openings we
+    # anticipated ("what exactly", "have you tried"); children ask plenty of
+    # others ("Was your project a remix?"). Applied only when no other label
+    # fired, so it never overrides a suggestion or explanation that happens to
+    # contain a question mark.
+    if not labels_evidence and "?" in norm:
+        labels_evidence[cq] = ["[question mark]"]
 
     # short / low-content replies -> Off-topic / Unclear (unless a rule fired,
     # including the strong-clarification path above)

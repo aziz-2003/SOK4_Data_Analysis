@@ -30,6 +30,7 @@ from src.analysis.commun_problems import (
 )
 
 REPLY_TYPE_LABELS = list(config.REPLY_TYPE_RULES.keys()) + [config.REPLY_TYPE_FALLBACK]
+EMOTION_LABELS = config.EMOTION_LABELS + [config.EMOTION_FALLBACK]
 
 
 def label_posts(topics_path="data/topics.csv", posts_path="data/each_topic.csv",
@@ -64,6 +65,17 @@ def build_thread_features(posts_labeled, thread_outcomes, problems=None):
     )
     counts.columns = [f"n_{c}" for c in counts.columns]
 
+    # emotion counts per thread — the paper's RQ3 aggregation ("a thread may
+    # contain two confusion signals, one frustration signal, and one gratitude
+    # signal"). Counted over ALL posts, initial post included.
+    emo = (
+        posts_labeled.explode("emotions")
+        .groupby(["topic_id", "emotions"]).size()
+        .unstack(fill_value=0)
+        .reindex(columns=EMOTION_LABELS, fill_value=0)
+    )
+    emo.columns = [f"n_{c}" for c in emo.columns]
+
     # frustration per thread (any post, and reply-only)
     frust = posts_labeled.groupby("topic_id")["is_frustration"].agg(
         n_frustration_posts="sum"
@@ -72,11 +84,15 @@ def build_thread_features(posts_labeled, thread_outcomes, problems=None):
         "n_frustration_replies"
     )
 
-    feats = thread_outcomes.set_index("topic_id").join([counts, frust, frust_replies])
+    feats = thread_outcomes.set_index("topic_id").join(
+        [counts, emo, frust, frust_replies]
+    )
     feats = feats.fillna(0)
 
     # boolean "thread contains at least one reply of type X"
     for label in REPLY_TYPE_LABELS:
+        feats[f"has_{label}"] = feats[f"n_{label}"] > 0
+    for label in EMOTION_LABELS:
         feats[f"has_{label}"] = feats[f"n_{label}"] > 0
     feats["has_frustration"] = feats["n_frustration_posts"] > 0
 
@@ -125,6 +141,7 @@ def run_and_save(
     # serialize list/dict columns as strings for CSV round-tripping
     posts_out["reply_types"] = posts_out["reply_types"].apply(list)
     posts_out["reply_type_evidence"] = posts_out["reply_type_evidence"].astype(str)
+    posts_out["emotions"] = posts_out["emotions"].apply(list)
     posts_out.to_csv(f"{out_dir}/labeled_posts.csv", index=False)
 
     threads_out = thread_features.copy()

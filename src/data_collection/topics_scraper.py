@@ -4,7 +4,16 @@ import requests
 import time
 from src.utils.helpers import has_at_least_n_replies
 
-def scrape_topics(max_topics=100, out_path=r"data/topics.csv"):
+def scrape_topics(max_topics=100, out_path=r"data/topics.csv", min_replies=0):
+    """Collect thread rows from the Help with Scripts subforum.
+
+    min_replies=0 by default. The earlier hard-coded threshold of 5 conditioned
+    the sample on reply count, which is a dependent variable in RQ1 ("how do
+    problem types differ in number of replies") and RQ2 — it truncated the
+    distribution and removed every unanswered thread, i.e. exactly the
+    questions whose problem types matter most. Keep it at 0 unless a specific
+    analysis needs discussion-bearing threads only.
+    """
     headers = {
         "User-Agent": "SO4K student research project"
     }
@@ -26,9 +35,11 @@ def scrape_topics(max_topics=100, out_path=r"data/topics.csv"):
 
         table = soup.find("tbody")
         if page_number == 1:
-            rows = [row for row in table.find_all('tr')[7:] if has_at_least_n_replies(row,5)]
+            rows = [row for row in table.find_all('tr')[7:]
+                    if has_at_least_n_replies(row, min_replies)]
         else:
-            rows = [row for row in table.find_all('tr') if has_at_least_n_replies(row,5)]
+            rows = [row for row in table.find_all('tr')
+                    if has_at_least_n_replies(row, min_replies)]
 
         for row in rows:
             title_cell = row.find("td", class_="tcl")

@@ -18,6 +18,12 @@ def scrape_each_topic(topics_path=r"data/topics.csv", out_path=r"data/each_topic
         page_number = 1
         page_numbers = [1]
 
+        # post_order counts across the WHOLE thread, so it must live outside the
+        # page loop: resetting it per page gave every page its own post_order 1,
+        # which made multi-page threads look like several threads and scrambled
+        # the conversation order the outcome labeler depends on.
+        post_order = 0
+
         while page_number <= max(page_numbers):
             url = f"https://scratch.mit.edu{link}?page={page_number}"
             print("Scraping:", url)
@@ -31,7 +37,6 @@ def scrape_each_topic(topics_path=r"data/topics.csv", out_path=r"data/each_topic
                     if item.isdigit():
                         page_numbers.append(int(item))
 
-            post_order = 0
             boxes = soup.find_all("div", class_="box-content")
 
             for box in boxes:
@@ -61,7 +66,10 @@ def scrape_each_topic(topics_path=r"data/topics.csv", out_path=r"data/each_topic
             page_number += 1
             time.sleep(1.5)
 
-    posts_table = pd.DataFrame(user_text).sort_values(by=["topic_id"])
+    # Sort on (topic_id, post_order), not topic_id alone: pandas' default
+    # quicksort is not stable, so sorting by topic_id alone shuffled the posts
+    # WITHIN each thread and destroyed the conversation order.
+    posts_table = pd.DataFrame(user_text).sort_values(by=["topic_id", "post_order"])
     posts_table.to_csv(out_path, index=False)
 
     return posts_table

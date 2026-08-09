@@ -37,7 +37,7 @@ def analyze(use_sample, reply_labeler_name="rules"):
     from src.analysis.pipeline import run_and_save
     from src.analysis import correlation_analysis as ca
     from src.analysis.outcome_labeling import label_all_outcomes
-    from src.analysis.validation import export_validation_sample
+    from src.analysis.validation import export_validation_sample, compute_agreement
     from src.visualization.plots import plot_all
 
     reply_labeler = None  # rule-based default
@@ -58,7 +58,17 @@ def analyze(use_sample, reply_labeler_name="rules"):
     figs = plot_all(thread_features)
     outcomes = label_all_outcomes(posts_labeled)
     sample_path = export_validation_sample(posts_labeled, outcomes)
-    print("figures:", figs)
+
+    # Rule-vs-manual agreement, printed as part of every run: §3.4 names this as
+    # the mitigation for our rules being wrong, so it belongs in the output
+    # rather than in a module __main__ nobody calls.
+    agreement = compute_agreement(sample_path)
+    if agreement:
+        print("\n===== agreement vs manual gold labels =====")
+        for task, scores in agreement.items():
+            print(f"  {task}: {scores}")
+
+    print("\nfigures:", figs)
     print("validation sample:", sample_path)
 
 
