@@ -155,3 +155,243 @@ FRUSTRATION_CAPS_MIN_RUNS = 2
 # code. Punctuation / caps inside code blocks are not emotional signals, so the
 # frustration detector strips these regions first.
 CODE_BLOCK_MARKERS = ("[Scratch code]", "[/Scratch code]")
+
+# ---------------------------------------------------------------------------
+# 4. PROBLEM TOPICS (RQ1) — what the thread is about
+# ---------------------------------------------------------------------------
+# RQ1: "What programming-related problem types appear most often ... and how do
+# these problem types differ in number of replies and solved rate?"
+#
+# Two orthogonal label families, both multi-label and both assigned per THREAD
+# from title + initial post (the problem is stated in the question, not in the
+# replies):
+#
+#   PROBLEM_TOPIC_RULES  what the problem is about, in Scratch's own words
+#   REQUEST_TYPE_RULES   the kind of request (the paper's example groups:
+#                        "debugging problems, questions about blocks, project
+#                        feedback, or general help requests")
+#
+# CATEGORY NAMING — this is a children's forum, so the categories are the
+# children's own vocabulary, not a software-engineering one. The nine block
+# categories are named after Scratch's BLOCK PALETTE (Motion, Looks, Sound,
+# Events, Control, Sensing, Operators, Variables, My Blocks): those are the
+# words a child reads in the editor every time they drag a block, so they are
+# kid-native by construction rather than an adult abstraction applied after the
+# fact. The paper's stated motivation is to understand children's difficulties
+# "from data instead of only assuming them from an adult or teacher
+# perspective", and an "API question" / "control flow" / "platform & account"
+# taxonomy would smuggle exactly that adult perspective back in.
+#
+# Four more categories are not block palettes but are plainly present in the
+# corpus, so they are named the way a child describes them, not the way an
+# engineer would ("Saving progress", not "data persistence"):
+#
+#   Clones                    Scratch's own word; children use it constantly
+#   Saving progress           save codes, load systems, cloud variables
+#   Project runs slow         the lag threads
+#   Scratch website problems  login, comments bugged, sharing, the editor
+#
+# The keyword lists themselves were derived from the corpus: the frequent-term
+# pass over the 107 initial posts (sprite, clone, touching, variable, list,
+# cloud, costume, lag, ...) is what they are built from, which is the "frequent
+# words and Scratch-specific terms" step the paper prescribes.
+#
+# MATCHING DIFFERS FROM THE SECTIONS ABOVE: topic keywords are matched on WORD
+# BOUNDARIES (helpers.matched_keywords), not as bare substrings. Short domain
+# words are otherwise unusable — substring "list" fires on "listen", "pen" on
+# "happen", "run" on "running out of ideas". Multi-word entries still work; they
+# are matched as boundary-delimited phrases.
+
+PROBLEM_TOPIC_RULES = {
+    # --- the nine Scratch block-palette categories, in palette order ---------
+    # "making my sprite move / jump / turn"
+    "Motion": [
+        "move", "moves", "moving", "movement", "glide", "gliding", "walk",
+        "walking", "jump", "jumping", "platformer", "platforming", "gravity",
+        "velocity", "momentum", "friction", "physics", "direction", "rotate",
+        "rotates", "rotating", "rotation", "turn", "turning", "steering",
+        "follow", "follows", "following", "point towards", "point in direction",
+        "x position", "y position", "coordinates", "scroll", "scrolling",
+        "pendulum", "swing", "swinging", "moving screen", "camera",
+        "shoot", "shooting", "bullet", "bullets", "projectile", "laser",
+    ],
+    # "how do I make it look right" — costumes, size, effects, drawing.
+    # The Pen extension lives here too: only a handful of threads use it, and
+    # to a child "drawing with the pen" is a looks problem.
+    "Looks": [
+        "costume", "costumes", "backdrop", "backdrops", "sprite sheet",
+        "spritesheet", "size", "resize", "scale", "graphic effect", "effect",
+        "effects", "ghost effect", "brightness", "color effect", "pen",
+        "draw", "draws", "drawing", "stamp", "animation", "animate",
+        "animating", "glow", "glowing", "pixel", "pixels", "transparent",
+        "layer", "layers", "show", "hide", "render", "rendering", "3d",
+        "appear", "appears", "appearing", "typing", "text", "skin", "skins",
+        "speech bubble",
+    ],
+    # NOTE: "sprite" is deliberately absent. It is the basic unit of any
+    # Scratch project (46 of 107 initial posts mention it), so it labels the
+    # platform, not the problem — including it turned this category into a
+    # catch-all. Same reasoning keeps bare "block"/"script" out of My Blocks
+    # below; questions genuinely *about* blocks are caught by the
+    # "Question About Blocks" request type instead.
+    "Sound": [
+        "sound", "sounds", "music", "audio", "note", "notes", "midi",
+        "volume", "play sound", "tempo", "instrument", "song",
+    ],
+    # "when the green flag is clicked" — starting things, broadcasts, keys
+    "Events": [
+        "broadcast", "broadcasts", "broadcasting", "green flag", "red flag",
+        "hat block", "when clicked", "when i receive", "message", "messages",
+        "key pressed", "when key", "flag", "stop button", "clicked",
+    ],
+    # "my loop doesn't stop" — forever, repeat, wait, if/else
+    "Control": [
+        "forever", "repeat", "repeat until", "wait", "wait until", "loop",
+        "loops", "looping", "if else", "condition", "conditions", "nested",
+        "stop this script", "stop all", "run without screen refresh",
+        "screen refresh", "refreshes",
+    ],
+    # "is it touching the wall?" — the Sensing palette
+    "Sensing": [
+        "touching", "touch", "collision", "collisions", "collide", "colliding",
+        "hitbox", "hit box", "detect", "detects", "detecting", "detection",
+        "sensing", "sense", "senses", "distance to", "distance from",
+        "line of sight", "overlap", "overlapping", "bounce", "bouncing",
+        "if on edge", "raycast", "ray", "proximity", "close enough",
+        "touching color", "touching colour", "edge", "edges", "mouse pointer",
+        "ask and wait", "timer",
+    ],
+    # the green Operators palette: maths, comparisons, and joining text
+    "Operators": [
+        "round", "rounds", "rounding", "decimal", "decimals", "random",
+        "pick random", "modulo", "mod", "multiple of", "divide", "division",
+        "divided", "multiply", "calculate", "calculation", "math", "maths",
+        "equation", "operator", "operators", "exponent", "tetration",
+        "trigonometry", "angle", "angles", "percentage", "boolean",
+        "algorithm", "algorithms", "ai", "chatbot",
+        "string", "strings", "join", "letter of", "length of", "split",
+        "parse", "parsing",
+    ],
+    # the orange Variables palette — lists live here in Scratch too
+    "Variables": [
+        "variable", "variables", "list", "lists", "counter", "counters",
+        "array", "index", "add to list", "item of", "delete of list",
+        "inventory", "score",
+    ],
+    # the pink My Blocks palette — blocks the child defined themselves
+    "My Blocks": [
+        "custom block", "custom blocks", "my blocks", "define", "defining",
+        "procedure", "procedures", "function", "functions", "recursion",
+        "recursive", "parameter", "parameters", "argument", "arguments",
+    ],
+
+    # --- not block palettes, but plainly present in the corpus --------------
+    # Scratch's own word, and the children's: "my clones aren't working"
+    "Clones": [
+        "clone", "clones", "cloning", "create clone", "delete this clone",
+        "start as a clone", "clone id", "clone ids", "per clone",
+    ],
+    # "how do I make my game remember the score?"
+    "Saving progress": [
+        "save", "saves", "saved", "saving", "save code", "save codes",
+        "save system", "load", "loads", "loading", "cloud", "cloud variable",
+        "cloud variables", "cloud data", "encode", "encoding", "decode",
+        "decoding", "leaderboard", "high score", "highscore", "persist",
+        "progress",
+    ],
+    # "my project is really laggy"
+    "Project runs slow": [
+        "lag", "lags", "laggy", "lagging", "slow", "slower", "fps",
+        "framerate", "frame rate", "performance", "optimize", "optimise",
+        "optimizing", "optimization", "efficient", "efficiency", "speed up",
+        "too slow", "runs slow", "memory", "turbo mode", "fast", "how fast",
+        "freeze", "freezing", "crash", "crashes",
+    ],
+    # "the website is broken" — not a programming problem at all, but children
+    # bring these to the same help forum, so they need somewhere to go
+    "Scratch website problems": [
+        "account", "login", "log in", "sign in", "password", "ban", "banned",
+        "scratch team", "website", "comment", "comments", "commenting",
+        "share", "shared", "sharing", "editor", "browser", "forum", "forums",
+        "profile", "report", "new scratcher", "server", "servers", "upload",
+        "turbowarp", "studio",
+    ],
+}
+
+# Label used when no topic rule fires.
+PROBLEM_TOPIC_FALLBACK = "Other / Unclear"
+
+# The paper's example topic groups (§3.2): "debugging problems, questions about
+# blocks, project feedback, or general help requests". Kept close to the paper's
+# own wording, except that its "questions about blocks" is named exactly that
+# rather than "Block / API Question" — "API" is not a word on a children's
+# forum. Multi-label; a thread that matches nothing falls back to General Help
+# Request, which is what an unadorned "can someone help me with my game" is.
+REQUEST_TYPE_RULES = {
+    "Debugging Problem": [
+        "not working", "doesn't work", "does not work", "isn't working",
+        "is not working", "won't work", "will not work", "stopped working",
+        "broken", "broke", "bug", "bugged", "bugs", "error", "errors",
+        "glitch", "glitched", "glitching", "fix", "fixing", "wrong",
+        "goes wrong", "weird", "why does", "why doesn't", "why won't",
+        "keeps happening", "instead of what", "supposed to",
+    ],
+    "Question About Blocks": [
+        "what does", "what is the", "what's the", "whats the",
+        "is there a block", "which block", "what block", "how does",
+        "is there a way", "is there any way", "does scratch have",
+        "what is a", "what are the", "difference between", "can scratch",
+        "does the block", "what do the", "is it possible",
+    ],
+    "Project Feedback": [
+        "feedback", "what do you think", "rate my", "check out my",
+        "review my", "opinions", "opinion on", "thoughts on", "look at my",
+        "let me know what", "any suggestions for my", "improve my",
+    ],
+    "General Help Request": [
+        "how do i", "how to", "how can i", "need help", "i need help",
+        "can someone help", "someone help", "please help", "help me",
+        "any help", "i want to make", "trying to make", "want to create",
+        "looking to make", "help with",
+    ],
+}
+
+REQUEST_TYPE_FALLBACK = "General Help Request"
+
+# Scratch-specific vocabulary reported in the frequent-term overview. Kept
+# separate from the topic rules so the term-frequency table stays a plain
+# descriptive statistic (what words children use) rather than a labeling step.
+SCRATCH_TERMS = [
+    "sprite", "sprites", "clone", "clones", "costume", "costumes", "backdrop",
+    "block", "blocks", "script", "scripts", "broadcast", "variable",
+    "variables", "list", "lists", "pen", "stage", "cloud", "project",
+    "projects", "studio", "green flag", "turbowarp", "scratcher",
+    "custom block", "my blocks", "scratch cat", "remix",
+]
+
+# Generic English + forum boilerplate removed before counting frequent terms.
+# Deliberately conservative: only words that carry no topical information.
+FREQUENT_TERM_STOPWORDS = {
+    "the", "a", "an", "and", "or", "but", "if", "is", "are", "was", "were",
+    "be", "been", "being", "to", "of", "in", "on", "at", "for", "with",
+    "from", "by", "as", "into", "then", "than", "about", "up", "out", "off",
+    "over", "under", "again", "there", "here", "when", "where", "which",
+    "who", "whom", "whose", "what", "why", "all", "any", "both", "each",
+    "few", "more", "most", "other", "some", "such", "only", "own", "same",
+    "too", "very", "can", "will", "just", "should", "now", "also", "much",
+    "many", "one", "two", "get", "got", "make", "made", "want", "need",
+    "know", "like", "use", "using", "used", "see", "look", "try", "trying",
+    "tried", "help", "please", "thanks", "thank", "anyone", "someone",
+    "something", "anything", "everything", "nothing", "really", "still",
+    "even", "well", "way", "thing", "things", "i", "me", "my", "myself",
+    "we", "our", "you", "your", "yours", "he", "him", "his", "she", "her",
+    "it", "its", "they", "them", "their", "this", "that", "these", "those",
+    "am", "have", "has", "had", "do", "does", "did", "doing", "would",
+    "could", "so", "no", "not", "yes", "im", "ive", "id", "dont", "doesnt",
+    "cant", "wont", "didnt", "isnt", "thats", "whats", "hes", "shes",
+    "theres", "https", "http", "www", "com", "org", "html", "mit", "edu",
+    "scratch",  # in a Scratch corpus this word is noise, not signal
+}
+
+# Minimum token length for the frequent-term overview (drops "a", "ok", ...).
+FREQUENT_TERM_MIN_LEN = 3

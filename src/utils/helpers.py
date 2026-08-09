@@ -1,4 +1,5 @@
 import re
+from functools import lru_cache
 from bs4 import Tag
 import time
 import random
@@ -29,6 +30,9 @@ _RE_CODE_BLOCK = re.compile(
     re.escape(_OPEN) + r".*?" + re.escape(_CLOSE), re.DOTALL
 )
 
+# Word token for the frequent-term overview: letters plus internal apostrophes.
+_RE_WORD = re.compile(r"[a-z]+(?:'[a-z]+)*")
+
 
 def normalize_text(text):
     """Lowercase + straighten curly quotes for stable phrase matching.
@@ -45,6 +49,41 @@ def normalize_text(text):
 def matched_phrases(normalized_text, phrases):
     """Return the subset of `phrases` that occur in already-normalized text."""
     return [p for p in phrases if p in normalized_text]
+
+
+@lru_cache(maxsize=None)
+def _keyword_re(keyword):
+    """Word-boundary regex for one keyword/phrase (cached: the topic rule lists
+    are matched against every thread)."""
+    return re.compile(r"\b" + re.escape(keyword) + r"\b")
+
+
+def matched_keywords(normalized_text, keywords):
+    """Word-boundary variant of `matched_phrases`, for the RQ1 topic rules.
+
+    Domain vocabulary is short enough that bare substring matching misfires:
+    "list" hits "listen", "pen" hits "happen", "run" hits "running out of
+    ideas". Multi-word entries ("cloud variable") are matched as
+    boundary-delimited phrases.
+    """
+    return [k for k in keywords if _keyword_re(k).search(normalized_text)]
+
+
+def tokenize_words(normalized_text, min_len=1, stopwords=frozenset()):
+    """Word tokens from normalized text, for the frequent-term overview.
+
+    Keeps internal apostrophes so "don't" survives as one token, then drops
+    tokens shorter than `min_len` and anything in `stopwords` (compared with
+    apostrophes stripped, so "don't" matches the stopword "dont").
+    """
+    tokens = _RE_WORD.findall(normalized_text)
+    out = []
+    for tok in tokens:
+        bare = tok.replace("'", "")
+        if len(bare) < min_len or bare in stopwords or tok in stopwords:
+            continue
+        out.append(tok)
+    return out
 
 
 def detect_frustration(text):

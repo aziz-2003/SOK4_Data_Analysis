@@ -6,6 +6,9 @@ solved flag, per the spec. Operates on the thread-level feature table from
 pipeline.build_thread_features.
 
 Provides:
+  problem_topic_summary        RQ1: per problem topic, how many threads, their
+                               solved rate and their reply volume
+  request_type_summary         RQ1: same, for the paper's request-type groups
   reply_type_by_outcome        counts of reply-types grouped by outcome
   reply_type_solved_rate       per reply-type: solved-rate among threads that
                                contain that reply-type (the headline question)
@@ -16,6 +19,7 @@ Provides:
 import pandas as pd
 
 from src import config
+from src.analysis.commun_problems import PROBLEM_TOPIC_LABELS, REQUEST_TYPE_LABELS
 
 OUTCOMES = ["solved", "unsolved", "unclear"]
 REPLY_TYPE_LABELS = list(config.REPLY_TYPE_RULES.keys()) + [config.REPLY_TYPE_FALLBACK]
@@ -23,6 +27,60 @@ REPLY_TYPE_LABELS = list(config.REPLY_TYPE_RULES.keys()) + [config.REPLY_TYPE_FA
 
 def _order(df_index):
     return [o for o in OUTCOMES if o in list(df_index)]
+
+
+def _label_group_summary(thread_features, labels, prefix, name):
+    """Shared body of the two RQ1 tables.
+
+    One row per label: thread count, share of the corpus, the 3-way outcome
+    split among threads carrying that label, and reply volume. Labels are
+    multi-label, so rows overlap and the counts do not sum to the corpus size.
+    """
+    rows = []
+    total = len(thread_features)
+    for label in labels:
+        col = f"{prefix}{label}"
+        if col not in thread_features.columns:
+            continue
+        sub = thread_features[thread_features[col]]
+        n = len(sub)
+        row = {
+            name: label,
+            "n_threads": n,
+            "share_of_threads": round(n / total, 3) if total else 0.0,
+        }
+        vc = sub["outcome"].value_counts(normalize=True) if n else pd.Series(dtype=float)
+        for o in OUTCOMES:
+            row[f"{o}_rate"] = round(float(vc.get(o, 0.0)), 3)
+        row["mean_replies"] = round(float(sub["n_replies"].mean()), 2) if n else 0.0
+        row["median_replies"] = float(sub["n_replies"].median()) if n else 0.0
+        row["total_replies"] = int(sub["n_replies"].sum()) if n else 0
+        rows.append(row)
+    return (
+        pd.DataFrame(rows)
+        .sort_values("n_threads", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
+def problem_topic_summary(thread_features):
+    """RQ1 headline table: per problem topic, how common it is, how often it
+    gets solved, and how many replies it attracts.
+
+    A low solved rate combined with a high reply count is the signal the paper
+    is after — a problem type children keep discussing without resolving.
+    """
+    return _label_group_summary(
+        thread_features, PROBLEM_TOPIC_LABELS, "topic_", "problem_topic"
+    )
+
+
+def request_type_summary(thread_features):
+    """RQ1, second dimension: the paper's example groups (debugging problem,
+    block/API question, project feedback, general help request)."""
+    return _label_group_summary(
+        thread_features, REQUEST_TYPE_LABELS, "request_", "request_type"
+    )
 
 
 def reply_type_by_outcome(thread_features, normalize=False):
@@ -86,6 +144,8 @@ def summary(thread_features):
     """Print all four analyses. Returns a dict of the frames."""
     out = {
         "outcome_counts": thread_features["outcome"].value_counts(),
+        "problem_topic_summary": problem_topic_summary(thread_features),
+        "request_type_summary": request_type_summary(thread_features),
         "reply_type_by_outcome": reply_type_by_outcome(thread_features),
         "reply_type_by_outcome_norm": reply_type_by_outcome(thread_features, normalize=True),
         "reply_type_solved_rate": reply_type_solved_rate(thread_features),
