@@ -20,6 +20,57 @@ def _ensure(out_dir):
     os.makedirs(out_dir, exist_ok=True)
 
 
+def plot_problem_topic_counts(thread_features, out_dir="data/results"):
+    """RQ1: how often each problem topic appears."""
+    _ensure(out_dir)
+    df = ca.problem_topic_summary(thread_features).set_index("problem_topic")
+    ax = df["n_threads"].sort_values().plot(kind="barh", figsize=(9, 6),
+                                            color="#1565c0")
+    ax.set_title("Problem topics by number of threads")
+    ax.set_xlabel("threads (multi-label: a thread can carry several topics)")
+    ax.set_ylabel("problem topic")
+    plt.tight_layout()
+    path = f"{out_dir}/problem_topic_counts.png"
+    plt.savefig(path, dpi=120)
+    plt.close()
+    return path
+
+
+def plot_problem_topic_solved_rate(thread_features, out_dir="data/results"):
+    """RQ1: outcome split within each problem topic."""
+    _ensure(out_dir)
+    df = ca.problem_topic_summary(thread_features).set_index("problem_topic")
+    df = df.sort_values("solved_rate")
+    cols = [f"{o}_rate" for o in ca.OUTCOMES]
+    ax = df[cols].plot(kind="barh", stacked=True, figsize=(10, 6),
+                       color=[OUTCOME_COLORS[o] for o in ca.OUTCOMES])
+    ax.set_title("Outcome distribution within each problem topic")
+    ax.set_xlabel("share of threads")
+    ax.set_ylabel("problem topic")
+    ax.legend(ca.OUTCOMES, title="outcome", bbox_to_anchor=(1.01, 1), loc="upper left")
+    plt.tight_layout()
+    path = f"{out_dir}/problem_topic_solved_rate.png"
+    plt.savefig(path, dpi=120)
+    plt.close()
+    return path
+
+
+def plot_problem_topic_replies(thread_features, out_dir="data/results"):
+    """RQ1: which problem topics attract the most discussion."""
+    _ensure(out_dir)
+    df = ca.problem_topic_summary(thread_features).set_index("problem_topic")
+    df = df.sort_values("mean_replies")
+    ax = df["mean_replies"].plot(kind="barh", figsize=(9, 6), color="#6a1b9a")
+    ax.set_title("Mean replies per thread by problem topic")
+    ax.set_xlabel("mean number of replies")
+    ax.set_ylabel("problem topic")
+    plt.tight_layout()
+    path = f"{out_dir}/problem_topic_replies.png"
+    plt.savefig(path, dpi=120)
+    plt.close()
+    return path
+
+
 def plot_reply_type_by_outcome(thread_features, out_dir="data/results"):
     _ensure(out_dir)
     data = ca.reply_type_by_outcome(thread_features, normalize=True)  # rows=type, cols=outcome
@@ -88,6 +139,9 @@ def plot_replies_by_outcome(thread_features, out_dir="data/results"):
 
 def plot_all(thread_features, out_dir="data/results"):
     return [
+        plot_problem_topic_counts(thread_features, out_dir),
+        plot_problem_topic_solved_rate(thread_features, out_dir),
+        plot_problem_topic_replies(thread_features, out_dir),
         plot_reply_type_by_outcome(thread_features, out_dir),
         plot_reply_type_solved_rate(thread_features, out_dir),
         plot_frustration_by_outcome(thread_features, out_dir),

@@ -4,14 +4,16 @@ table used for the correlation analysis.
 
 Flow:
   raw CSVs --clean_posts--> tidy post frame
+           --commun_problems--> per-thread problem topics (RQ1)
            --outcome_labeling--> per-thread solved/unsolved/unclear   (Step 1)
            --interaction_analysis--> reply_types per reply            (Step 2)
            --emotion_detection--> is_frustration per post             (Step 3)
 
 Outputs (written under data/ by run_and_save):
   labeled_posts.csv     one row per post, with reply_types + is_frustration
-  thread_features.csv   one row per thread: outcome, n_replies, per-reply-type
-                        counts/flags, frustration counts/flags
+  thread_features.csv   one row per thread: outcome, n_replies, problem topics
+                        + request types, per-reply-type counts/flags,
+                        frustration counts/flags
 """
 
 import ast
@@ -23,6 +25,9 @@ from src.preprocessing.clean_posts import load_structured_posts
 from src.analysis.outcome_labeling import label_all_outcomes
 from src.analysis.interaction_analysis import label_all_reply_types
 from src.analysis.emotion_detection import label_all_emotions
+from src.analysis.commun_problems import (
+    label_all_problems, PROBLEM_TOPIC_LABELS, REQUEST_TYPE_LABELS,
+)
 
 REPLY_TYPE_LABELS = list(config.REPLY_TYPE_RULES.keys()) + [config.REPLY_TYPE_FALLBACK]
 
@@ -41,8 +46,13 @@ def label_posts(topics_path="data/topics.csv", posts_path="data/each_topic.csv",
     return posts
 
 
-def build_thread_features(posts_labeled, thread_outcomes):
-    """One row per thread: outcome + reply-type counts/flags + frustration."""
+def build_thread_features(posts_labeled, thread_outcomes, problems=None):
+    """One row per thread: outcome + problem topics + reply-type counts/flags
+    + frustration.
+
+    `problems` is the RQ1 frame from commun_problems.label_all_problems;
+    computed here if not supplied.
+    """
     replies = posts_labeled[~posts_labeled["is_initial_post"]]
     exploded = replies.explode("reply_types")
 
@@ -70,7 +80,27 @@ def build_thread_features(posts_labeled, thread_outcomes):
         feats[f"has_{label}"] = feats[f"n_{label}"] > 0
     feats["has_frustration"] = feats["n_frustration_posts"] > 0
 
-    return feats.reset_index()
+    feats = feats.reset_index()
+
+    # RQ1 problem topics: multi-label per thread -> one boolean column each
+    if problems is None:
+        problems = label_all_problems(posts_labeled)
+    feats = feats.merge(
+        problems[["topic_id", "problem_topics", "request_types"]],
+        on="topic_id", how="left",
+    )
+    feats["problem_topics"] = feats["problem_topics"].apply(
+        lambda v: v if isinstance(v, list) else []
+    )
+    feats["request_types"] = feats["request_types"].apply(
+        lambda v: v if isinstance(v, list) else []
+    )
+    for label in PROBLEM_TOPIC_LABELS:
+        feats[f"topic_{label}"] = feats["problem_topics"].apply(lambda v: label in v)
+    for label in REQUEST_TYPE_LABELS:
+        feats[f"request_{label}"] = feats["request_types"].apply(lambda v: label in v)
+
+    return feats
 
 
 def run(topics_path="data/topics.csv", posts_path="data/each_topic.csv",
@@ -96,7 +126,11 @@ def run_and_save(
     posts_out["reply_types"] = posts_out["reply_types"].apply(list)
     posts_out["reply_type_evidence"] = posts_out["reply_type_evidence"].astype(str)
     posts_out.to_csv(f"{out_dir}/labeled_posts.csv", index=False)
-    thread_features.to_csv(f"{out_dir}/thread_features.csv", index=False)
+
+    threads_out = thread_features.copy()
+    for col in ("problem_topics", "request_types"):
+        threads_out[col] = threads_out[col].apply(lambda v: "; ".join(v))
+    threads_out.to_csv(f"{out_dir}/thread_features.csv", index=False)
 
     return posts_labeled, thread_features
 
