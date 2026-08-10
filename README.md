@@ -302,3 +302,5 @@ finished:
 | `6a4d63d` | Thread-duplication fix, four-label RQ3 emotions, higher RQ2 recall, Wilson CIs |
 | `aae6a24` | Kept the 5-reply sampling threshold, documented as a stated limitation |
 | `5000cea` | OP Follow-up reply type: separates the asker's replies from support |
+
+Created by Claude 
