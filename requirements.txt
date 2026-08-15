@@ -8,6 +8,7 @@ scikit-learn
 sentence-transformers
 anthropic
 groq
+pydantic
 matplotlib
 seaborn
 wordcloud
