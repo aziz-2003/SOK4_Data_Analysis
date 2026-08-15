@@ -1,6 +1,0 @@
-line-length = 100
-target-version = "py312"
-exclude = ["notebooks", "data", ".venv"]
-
-[lint]
-select = ["E", "F", "I", "W"]
