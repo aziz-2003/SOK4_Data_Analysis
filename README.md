@@ -1,60 +1,120 @@
 # Data_Analysis_SO4K
 
+This project analyzes discussions from the Scratch forum to identify common programming problems, their solved rate, reply types, and emotions.
+
 ## Setup
 
 ```bash
 python -m venv .venv
+```
 
-# Windows
+### Windows
+
+```bash
 .venv\Scripts\activate
-# macOS/Linux
-source .venv/bin/activate
+```
 
+### macOS / Linux
+
+```bash
+source .venv/bin/activate
+```
+
+Install the dependencies:
+
+```bash
 pip install -r requirements.txt
 ```
 
-Outcome, reply-type, and emotion labeling run on an LLM (Groq, free tier).
-Get a free key at console.groq.com and set it before running `analyze` or
-`cluster-inspect`:
+The analysis uses an LLM through **Groq** for outcome, reply-type, and emotion classification.
+
+Create a free API key at `console.groq.com` and set it before running the analysis.
+
+### Windows PowerShell
+
+```powershell
+$env:GROQ_API_KEY = "your_key_here"
+```
+
+### macOS / Linux
 
 ```bash
-# Windows PowerShell
-$env:GROQ_API_KEY = "your_key_here"
-# macOS/Linux
 export GROQ_API_KEY="your_key_here"
 ```
 
-## Run end-to-end
+---
+
+## Run the Project
+
+### 1. Scrape Scratch Forum Topics
+
+Scrape discussions from the Scratch forum:
 
 ```bash
-# 1. Scrape threads from the Scratch forum -> data/topics.csv, data/each_topic.csv
 python -m src.main scrape --max-topics 100
+```
 
-# 2. (optional) Pick k for problem clustering and hand-label the clusters
+This creates:
+
+```text
+data/topics.csv
+data/each_topic.csv
+```
+
+---
+
+### 2. Cluster the Topics into Common Problems
+
+Run the clustering step:
+
+```bash
 python -m src.main cluster-inspect
-#    -> edit data/cluster_labels.csv's problem_label column
+```
 
-# 3. Run the full labeling + analysis pipeline
+The discussions are grouped according to similar programming problems.
+
+This creates:
+
+```text
+data/cluster_labels.csv
+```
+
+---
+
+### 3. Label the Clusters Manually
+
+Open:
+
+```text
+data/cluster_labels.csv
+```
+
+For every generated cluster, manually fill in the:
+
+```text
+problem_label
+```
+
+column with a meaningful name describing the common problem represented by that cluster.
+
+For example:
+
+```text
+Collision Detection
+Clones and Sprites
+Scrolling and Camera
+Variables and Lists
+Events and Timing
+```
+
+Save the file when all clusters have been labeled.
+
+---
+
+### 4. Run the Analysis
+
+After the clusters have been manually labeled, run:
+
+```bash
 python -m src.main analyze
-#    -> data/labeled_posts.csv, data/thread_features.csv
-#    -> data/results/*.png
-#    -> data/validation_sample.csv
 ```
-
-Small-batch variants for faster iteration (writes to `data/sample_*.csv`):
-
-```bash
-python -m src.main scrape --max-topics 10 --sample
-python -m src.main cluster-inspect --sample
-python -m src.main analyze --sample
-```
-
-## Manual validation (optional)
-
-```bash
-python label_samples.py
-```
-
-Walks you through the sampled posts in `data/validation_sample.csv` and asks
-for gold labels (outcome, reply type, frustration/confusion/happiness).
-`analyze` prints agreement against whatever's filled in.

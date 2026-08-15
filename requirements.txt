@@ -7,6 +7,7 @@ nltk
 scikit-learn
 sentence-transformers
 groq
+pydantic
 matplotlib
 seaborn
 wordcloud
