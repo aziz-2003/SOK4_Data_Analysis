@@ -1,29 +1,3 @@
-"""
-SO4K entry point.
-
-Three commands, selectable from the CLI:
-
-  scrape           collect topics + posts from the Scratch forum -> data/*.csv
-  analyze          run the labeling pipeline (reply-type -> outcome -> emotion
-                   -> problem clustering), write labeled_posts.csv /
-                   thread_features.csv, print the correlation tables, save
-                   figures and a manual-validation sample. Reply-type,
-                   outcome, and emotion are all LLM-classified (Groq, free
-                   tier) by default — needs GROQ_API_KEY in the environment.
-  cluster-inspect  human-run tool to pick PROBLEM_CLUSTER_K: sweeps candidate
-                   k values, prints silhouette + cluster sizes + representative
-                   discussions, and refreshes data/cluster_labels.csv for
-                   hand-labeling. Not part of `analyze` (analyze always uses
-                   the fixed config.PROBLEM_CLUSTER_K, non-interactively).
-
-Examples:
-  GROQ_API_KEY=... python -m src.main analyze         # full data/ csvs
-  GROQ_API_KEY=... python -m src.main analyze --sample
-  python -m src.main scrape --max-topics 100          # full collection
-  python -m src.main scrape --max-topics 8 --sample   # small batch
-  python -m src.main cluster-inspect                  # pick k, refresh cluster labels
-"""
-
 import argparse
 
 from src.data_collection import each_topic_scraper, topics_scraper
@@ -42,7 +16,6 @@ def scrape(max_topics, use_sample):
 
 
 def analyze(use_sample):
-    # imported lazily so `scrape` doesn't require the analysis stack
     from src.analysis import correlation_analysis as ca
     from src.analysis.emotion_detection import label_all_emotions
     from src.analysis.outcome_labeling import label_all_outcomes
@@ -59,15 +32,11 @@ def analyze(use_sample):
         print(frame, "\n")
 
     figs = plot_all(thread_features)
-    # recomputed (cache-backed, so cheap) rather than threaded through
-    # run_and_save, matching the existing pattern for outcomes below
+
     outcomes = label_all_outcomes(posts_labeled)
     emotions = label_all_emotions(posts_labeled, outcomes)
     sample_path = export_validation_sample(posts_labeled, outcomes, emotions)
 
-    # LLM-vs-manual agreement, printed as part of every run: §3.4 names this as
-    # the mitigation for our labelers being wrong, so it belongs in the output
-    # rather than in a module __main__ nobody calls.
     agreement = compute_agreement(sample_path)
     if agreement:
         print("\n===== agreement vs manual gold labels =====")
@@ -79,13 +48,6 @@ def analyze(use_sample):
 
 
 def cluster_inspect(use_sample):
-    """Human-run tool to pick config.PROBLEM_CLUSTER_K: sweeps candidate k
-    values, prints silhouette + cluster sizes + representative discussions
-    for the currently-configured k, and refreshes data/cluster_labels.csv for
-    hand-labeling. Not part of `analyze` — CLAUDE.md forbids picking k by
-    argmax(silhouette) alone, so this is a report a human reads, not a
-    decision the pipeline makes automatically.
-    """
     from pathlib import Path
 
     from sklearn.cluster import KMeans

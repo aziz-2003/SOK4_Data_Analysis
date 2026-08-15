@@ -1,10 +1,3 @@
-"""
-Step 5: visualization of the correlation analysis.
-
-Headless (Agg) matplotlib; every function saves a PNG under out_dir
-(default data/results/, which is gitignored) and returns its path.
-"""
-
 import os
 
 import matplotlib
@@ -22,7 +15,6 @@ def _ensure(out_dir):
 
 
 def plot_problem_topic_counts(thread_features, out_dir="data/results"):
-    """RQ1: how often each problem topic appears."""
     _ensure(out_dir)
     df = ca.problem_topic_summary(thread_features).set_index("problem_topic")
     ax = df["n_threads"].sort_values().plot(kind="barh", figsize=(9, 6),
@@ -38,7 +30,6 @@ def plot_problem_topic_counts(thread_features, out_dir="data/results"):
 
 
 def plot_problem_topic_solved_rate(thread_features, out_dir="data/results"):
-    """RQ1: outcome split within each problem topic."""
     _ensure(out_dir)
     df = ca.problem_topic_summary(thread_features).set_index("problem_topic")
     df = df.sort_values("solved_rate")
@@ -57,7 +48,6 @@ def plot_problem_topic_solved_rate(thread_features, out_dir="data/results"):
 
 
 def plot_problem_topic_replies(thread_features, out_dir="data/results"):
-    """RQ1: which problem topics attract the most discussion."""
     _ensure(out_dir)
     df = ca.problem_topic_summary(thread_features).set_index("problem_topic")
     df = df.sort_values("mean_replies")
@@ -73,12 +63,6 @@ def plot_problem_topic_replies(thread_features, out_dir="data/results"):
 
 
 def plot_cluster_counts(thread_features, out_dir="data/results"):
-    """Priority 1/3: how often each semantic problem cluster appears.
-
-    Excludes cluster_id == -1 (the insufficient-data / embedding-unavailable
-    placeholder from problem_clustering) so a degraded run doesn't render one
-    misleading giant bar; returns None instead of a path in that case.
-    """
     _ensure(out_dir)
     df = ca.problem_cluster_summary(thread_features)
     df = df[df["cluster_id"] != -1].set_index("problem_label")
@@ -99,10 +83,6 @@ def plot_cluster_counts(thread_features, out_dir="data/results"):
 
 
 def plot_cluster_solved_rate(thread_features, out_dir="data/results"):
-    """Priority 3: outcome split within each semantic problem cluster.
-
-    Same insufficient-data guard as plot_cluster_counts.
-    """
     _ensure(out_dir)
     df = ca.problem_cluster_summary(thread_features)
     df = df[df["cluster_id"] != -1].set_index("problem_label")
@@ -128,11 +108,6 @@ def plot_cluster_solved_rate(thread_features, out_dir="data/results"):
 
 
 def plot_cluster_solved_rate_vs_replies(thread_features, out_dir="data/results"):
-    """Scatter: mean replies per thread (engagement) vs solved rate, one
-    point per problem cluster, sized by thread count — does more discussion
-    go with a problem getting solved, or not? Same insufficient-data guard
-    as plot_cluster_counts.
-    """
     _ensure(out_dir)
     df = ca.problem_cluster_summary(thread_features)
     df = df[df["cluster_id"] != -1]
@@ -159,12 +134,6 @@ def plot_cluster_solved_rate_vs_replies(thread_features, out_dir="data/results")
 
 
 def plot_cluster_reply_type_sums(thread_features, out_dir="data/results"):
-    """Sum of each reply type's occurrences per problem cluster — reply-type
-    composition by problem set (what kind of help threads about this
-    problem tend to get). Companion to plot_reply_type_solved_rate, which
-    answers which reply type goes with a higher solved rate overall rather
-    than per-cluster. Same insufficient-data guard as plot_cluster_counts.
-    """
     _ensure(out_dir)
     df = ca.problem_cluster_reply_type_summary(thread_features)
     df = df[df["cluster_id"] != -1].set_index("problem_label")
@@ -188,10 +157,6 @@ EMOTION_COLORS = {"Frustration": "#e64a19", "Confusion": "#f9a825", "Happiness":
 
 
 def plot_cluster_emotion_rates(thread_features, out_dir="data/results"):
-    """Which problem clusters are associated with the most frustration,
-    confusion, or happiness. Same insufficient-data guard as
-    plot_cluster_counts.
-    """
     _ensure(out_dir)
     df = ca.problem_cluster_emotion_summary(thread_features)
     df = df[df["cluster_id"] != -1].set_index("problem_label")
@@ -215,7 +180,7 @@ def plot_cluster_emotion_rates(thread_features, out_dir="data/results"):
 
 def plot_reply_type_by_outcome(thread_features, out_dir="data/results"):
     _ensure(out_dir)
-    data = ca.reply_type_by_outcome(thread_features, normalize=True)  # rows=type, cols=outcome
+    data = ca.reply_type_by_outcome(thread_features, normalize=True)
     ax = data.plot(kind="bar", figsize=(10, 6),
                    color=[OUTCOME_COLORS.get(o, "#607d8b") for o in data.columns])
     ax.set_title("Reply-type composition by thread outcome (column-normalized)")
@@ -247,7 +212,6 @@ def plot_reply_type_solved_rate(thread_features, out_dir="data/results"):
 
 
 def plot_emotion_by_outcome(thread_features, out_dir="data/results"):
-    """RQ3: share of threads in each outcome showing each emotion."""
     _ensure(out_dir)
     df = ca.emotion_presence_by_outcome(thread_features).set_index("emotion")
     cols = [o for o in ca.OUTCOMES if o in df.columns]
