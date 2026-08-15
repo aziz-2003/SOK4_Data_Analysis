@@ -1,13 +1,12 @@
+import hashlib
+import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-from bs4 import Tag
-import time
-import random
-import requests
-from bs4 import BeautifulSoup
+from pathlib import Path
 
-from src import config
-
+from bs4 import BeautifulSoup, Tag
 
 # ---------------------------------------------------------------------------
 # Text normalization + rule-matching helpers (shared by all labelers)
@@ -19,16 +18,6 @@ _PUNCT_MAP = {
     "–": "-", "—": "-", "…": "...",
 }
 _PUNCT_RE = re.compile("|".join(re.escape(k) for k in _PUNCT_MAP))
-
-_RE_REPEAT_PUNCT = re.compile(config.FRUSTRATION_REPEAT_PUNCT)
-_RE_ELONGATION = re.compile(config.FRUSTRATION_ELONGATION)
-_RE_CAPS = re.compile(config.FRUSTRATION_CAPS)
-
-# Strip rendered Scratch code blocks: [Scratch code] ... [/Scratch code]
-_OPEN, _CLOSE = config.CODE_BLOCK_MARKERS
-_RE_CODE_BLOCK = re.compile(
-    re.escape(_OPEN) + r".*?" + re.escape(_CLOSE), re.DOTALL
-)
 
 # Word token for the frequent-term overview: letters plus internal apostrophes.
 _RE_WORD = re.compile(r"[a-z]+(?:'[a-z]+)*")
@@ -86,65 +75,205 @@ def tokenize_words(normalized_text, min_len=1, stopwords=frozenset()):
     return out
 
 
-def detect_frustration(text):
-    """Binary frustration detector: phrase hit OR punctuation/caps/elongation.
+# ---------------------------------------------------------------------------
+# LLM-labeler shared plumbing (outcome_labeling.py, emotion_detection.py,
+# reply_type_llm.py): a per-thread transcript builder and a content-hash JSON
+# cache, factored out here so the three LLM passes don't each reimplement them.
+# ---------------------------------------------------------------------------
 
-    `text` is the RAW post text (caps-lock check needs original casing).
-    Scratch code blocks are stripped first so code punctuation / caps don't
-    read as emotion. Returns (is_frustration: bool, reasons: list[str]).
+def build_thread_transcript(thread_posts):
+    """Title + initial post + every reply, chronological, each reply tagged
+    by who wrote it. The full view an LLM gets of a thread — it applies the
+    OP-priority / last-signal-wins style reasoning itself from this text.
     """
-    if text is None or isinstance(text, float):
-        return False, []
+    posts = thread_posts.sort_values("post_order")
+    initial = posts[posts["is_initial_post"]].iloc[0]
+    replies = posts[~posts["is_initial_post"]]
 
-    raw = _RE_CODE_BLOCK.sub(" ", str(text))
-    norm = normalize_text(raw)
-    reasons = []
+    lines = [f"Thread title: {initial.get('title')}", "",
+             f"[OP - initial post] {initial.get('post')}", ""]
+    for _, row in replies.iterrows():
+        tag = "[OP - reply]" if bool(row.get("is_op_post", False)) else "[another user]"
+        lines.append(f"{tag} {row['post']}")
+    return "\n".join(lines)
 
-    hits = matched_phrases(norm, config.FRUSTRATION_PHRASES)
-    if hits:
-        reasons.append("phrase:" + ";".join(hits[:3]))
 
-    if _RE_REPEAT_PUNCT.search(raw):
-        reasons.append("repeat_punct")
-    if _RE_ELONGATION.search(raw):
-        reasons.append("elongation")
-    # a lone caps token is usually a technical term / single emphasis, not
-    # shouting -> require multiple caps runs
-    if len(_RE_CAPS.findall(raw)) >= config.FRUSTRATION_CAPS_MIN_RUNS:
-        reasons.append("caps")
+def content_hash(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
-    return (len(reasons) > 0), reasons
 
-def detect_emotions(text):
-    """RQ3 emotion labeling: multi-label over the paper's four categories.
+def load_json_cache(path):
+    path = Path(path)
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
 
-    Returns (labels: list[str], reasons: dict[label -> list[str]]). A post that
-    matches nothing gets the Unclear / Neutral fallback. Scratch code blocks are
-    stripped first, same as for frustration — punctuation and caps inside
-    rendered code are not emotional signals.
+
+def save_json_cache(path, cache):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+
+
+_groq_client = None
+_groq_client_lock = threading.Lock()
+
+
+def get_groq_client(feature_description):
+    """Lazily construct one Groq client (reused across calls, including
+    concurrently from parallel_cached_map's worker threads — the lock only
+    guards first-time construction, not each request), raising a clear
+    RuntimeError if GROQ_API_KEY isn't set. `feature_description`
+    customizes the error message, e.g. "Outcome labeling"."""
+    global _groq_client
+    if _groq_client is None:
+        with _groq_client_lock:
+            if _groq_client is None:  # re-check: another thread may have won the race
+                import os
+
+                if not os.environ.get("GROQ_API_KEY"):
+                    raise RuntimeError(
+                        f"GROQ_API_KEY is not set. {feature_description} runs on an "
+                        f"LLM (Groq) — get a free key at console.groq.com and run "
+                        f"e.g. `GROQ_API_KEY=... python -m src.main analyze`."
+                    )
+                from groq import Groq
+                _groq_client = Groq()
+    return _groq_client
+
+
+def parallel_map(fn, items, max_workers=5):
+    """Run fn(item) for every item concurrently via a thread pool — these
+    are I/O-bound HTTP calls (waiting on Groq), not CPU-bound, so threading
+    helps despite the GIL. Returns results in the same order as `items`
+    (ThreadPoolExecutor.map already guarantees this); an exception from any
+    single call propagates when its result is consumed, same as it would
+    have serially.
     """
-    if text is None or isinstance(text, float):
-        return [config.EMOTION_FALLBACK], {}
+    if not items:
+        return []
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        return list(executor.map(fn, items))
 
-    raw = _RE_CODE_BLOCK.sub(" ", str(text))
-    norm = normalize_text(raw)
-    labels = {}
 
-    hits = matched_keywords(norm, config.CONFUSION_PHRASES)
-    if hits:
-        labels["Confusion"] = hits
+def parallel_cached_map(fetch_fn, items, key_fn, cache_path, max_workers=5):
+    """Content-hash-cached version of parallel_map: only cache MISSES are
+    sent to fetch_fn (in parallel); cache HITS are returned straight from
+    disk. Returns one result per item, in input order.
 
-    is_frust, why = detect_frustration(text)
-    if is_frust:
-        labels["Frustration"] = why
+    The cache is loaded once, updated in memory as parallel results come
+    back, and saved once at the end — never read-modify-write per item.
+    That matters here specifically because concurrent writers doing their
+    own load-then-save would silently lose each other's entries (thread A
+    loads the cache, thread B loads the same snapshot, both add their own
+    entry and save — whichever saves last wins, dropping the other's write).
+    Batching the cache I/O around the parallel section avoids that race
+    entirely rather than needing a lock around every entry.
+    """
+    cache = load_json_cache(cache_path)
+    keys = [content_hash(key_fn(item)) for item in items]
+    missing_keys = sorted({k for k in keys if k not in cache})
 
-    hits = matched_keywords(norm, config.GRATITUDE_PHRASES)
-    if hits:
-        labels["Gratitude / Positive Reaction"] = hits
+    if missing_keys:
+        key_to_item = {}
+        for k, item in zip(keys, items):
+            key_to_item.setdefault(k, item)
+        missing_items = [key_to_item[k] for k in missing_keys]
 
-    if not labels:
-        return [config.EMOTION_FALLBACK], {}
-    return list(labels.keys()), labels
+        results = parallel_map(fetch_fn, missing_items, max_workers=max_workers)
+        for k, res in zip(missing_keys, results):
+            cache[k] = res
+        save_json_cache(cache_path, cache)
+
+    return [cache[k] for k in keys]
+
+
+def call_groq_json(model, system_prompt, user_content, schema_model,
+                    max_completion_tokens, feature_description,
+                    retries=5, rate_limit_retries=40):
+    """Call Groq with JSON-object structured output.
+
+    Uses loose `json_object` mode, not strict `json_schema` mode: strict
+    mode is only supported by Groq's gpt-oss reasoning models, which spend
+    ~1000+ hidden reasoning tokens per call — fine for a handful of calls,
+    but it burns through the free-tier TPM budget almost immediately at
+    real corpus sizes (300 topics x ~9 replies each). Every system prompt
+    using this function explicitly says "Respond with a JSON object..." so
+    json_object mode has what it needs; schema_model.model_validate_json
+    below still catches a malformed response (missing/wrong-type fields)
+    and the retry loop covers it, so this isn't unchecked — the schema is
+    verified client-side, just not enforced server-side.
+
+    Rate-limit (429) failures get a much larger retry budget
+    (rate_limit_retries) than other failures (retries): running
+    parallel_cached_map workers against a free-tier tokens-per-minute
+    budget means hitting the ceiling partway through a large batch is
+    routine, not an edge case (confirmed empirically with both a
+    reasoning model and a plain one — the account's TPM budget is the
+    hard constraint, not the model), and it's guaranteed-recoverable by
+    waiting, unlike a genuinely malformed generation. Each wait honors
+    Groq's own suggested retry time (see _backoff_seconds) plus jitter, so
+    concurrent workers that all get rate-limited together don't then all
+    retry in lockstep and collide again.
+    Returns a parsed instance of `schema_model` (a pydantic BaseModel).
+    """
+    import random
+    import time
+
+    from groq import RateLimitError
+
+    client = get_groq_client(feature_description)
+
+    rate_limit_hits = 0
+    generation_failures = 0
+    while True:
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                temperature=0,
+                max_completion_tokens=max_completion_tokens,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+            )
+            return schema_model.model_validate_json(response.choices[0].message.content)
+        except RateLimitError as exc:
+            rate_limit_hits += 1
+            if rate_limit_hits > rate_limit_retries:
+                raise
+            time.sleep(_backoff_seconds(exc) + random.uniform(0, 1))
+        except Exception as exc:
+            generation_failures += 1
+            if generation_failures > retries:
+                raise
+            time.sleep(_backoff_seconds(exc) + random.uniform(0, 1))
+
+
+def _backoff_seconds(exc):
+    """How long to wait before retrying a failed Groq call. Rate-limit
+    (429) errors carry Groq's own suggested wait — either a Retry-After
+    response header or embedded in the error message ("Please try again in
+    1.2675s") — honor that plus a safety margin rather than guessing;
+    parallel_cached_map workers hit this routinely on the free-tier
+    tokens-per-minute budget, not just as a rare edge case, so getting the
+    wait right (not just "some" wait) matters for not wasting retries.
+    Other failures (occasional empty/invalid generation) get a short fixed
+    pause instead.
+    """
+    response = getattr(exc, "response", None)
+    if response is not None:
+        retry_after = response.headers.get("retry-after")
+        if retry_after:
+            try:
+                return float(retry_after) + 0.5
+            except ValueError:
+                pass
+    match = re.search(r"try again in ([\d.]+)s", str(exc))
+    if match:
+        return float(match.group(1)) + 0.5
+    return 1.5
 
 
 def has_at_least_n_replies(row,n):

@@ -9,3 +9,10 @@ data/processed/
 data/results/
 data/
 notebooks/
+
+# Claude Code session/config files — not part of the project itself
+.claude/
+CLAUDE.md
+
+# generated output (plots, exported tables) — regenerate via the pipeline
+out/

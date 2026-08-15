@@ -5,8 +5,11 @@ beautifulsoup4
 lxml
 nltk
 scikit-learn
+sentence-transformers
 anthropic
+groq
 matplotlib
 seaborn
 wordcloud
 jupyter
+ruff

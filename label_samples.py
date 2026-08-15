@@ -2,10 +2,11 @@
 """
 Throwaway manual-labeling tool for data/validation_sample.csv.
 
-Per sampled post it asks the per-post labels (reply-type, frustration). The
-thread-level OUTCOME is asked at the END of each thread, AFTER printing the full
-thread, because solved/unsolved is a whole-thread judgment — you can't make it
-from the opening question alone.
+Per sampled post it asks the per-post label (reply-type). OUTCOME and the
+three emotions (Frustration/Confusion/Happiness) are all thread-level
+judgments — asked ONCE at the END of each thread, AFTER printing the full
+thread, and the answer is written to every sampled row of that thread (same
+as outcome already did) rather than per-post.
 
 Saves after every answer (so `q` to quit and resume later is safe) and deletes
 ITSELF once all rows are fully labeled.
@@ -29,7 +30,7 @@ REPLY_TYPES = [
     "Encouragement / Positive Reaction",
     "Off-topic / Unclear",
 ]
-OUTCOMES = ["solved", "unsolved", "unclear"]
+OUTCOMES = ["solved", "unsolved", "unknown"]
 
 LINE = "=" * 78
 
@@ -101,7 +102,8 @@ def main():
         sys.exit(f"Cannot find {CSV}. Run `python -m src.main analyze --sample` first.")
 
     df = pd.read_csv(CSV, dtype=str).fillna("")
-    for col in ("gold_outcome", "gold_reply_types", "gold_frustration"):
+    for col in ("gold_outcome", "gold_reply_types", "gold_frustration",
+                "gold_confusion", "gold_happiness"):
         if col not in df.columns:
             df[col] = ""
 
@@ -123,23 +125,22 @@ def main():
         is_last_of_thread = idx == last_idx_of_thread[tid]
 
         need_reply = (not is_initial) and _empty(row["gold_reply_types"])
-        need_frust = _empty(row["gold_frustration"])
         need_outcome = is_last_of_thread and _empty(row["gold_outcome"])
-        if not (need_reply or need_frust or need_outcome):
+        need_frust = is_last_of_thread and _empty(row["gold_frustration"])
+        need_confusion = is_last_of_thread and _empty(row["gold_confusion"])
+        need_happiness = is_last_of_thread and _empty(row["gold_happiness"])
+        if not (need_reply or need_outcome or need_frust or need_confusion or need_happiness):
             continue
 
-        # per-post questions
-        if need_reply or need_frust:
+        # per-post question (reply-type only — outcome/emotions are thread-level)
+        if need_reply:
             print(f"\n{LINE}\n[{pos}/{total}]  topic {tid}  |  post #{row['post_order']}  |  "
                   f"{'INITIAL POST' if is_initial else 'reply'}  |  user: {row['user']}\n{LINE}")
             print(textwrap.fill(str(row["post"]), width=78) or "(empty post)")
             print("-" * 78)
-            if not is_initial:
-                print(f"auto reply-types:  {row['auto_reply_types'] or '(none)'}")
-            print(f"auto frustration:  {row['auto_frustration']}")
+            print(f"auto reply-types:  {row['auto_reply_types'] or '(none)'}")
             print("-" * 78)
 
-        if need_reply:
             ans = ask_choice("REPLY TYPE(S)", REPLY_TYPES, allow_multi=True)
             if ans is None:
                 quit_now = True
@@ -147,25 +148,47 @@ def main():
                 df.at[idx, "gold_reply_types"] = ans
                 df.to_csv(CSV, index=False)
 
-        if need_frust and not quit_now:
-            ans = ask_bool("FRUSTRATION?")
-            if ans is None:
-                quit_now = True
-            else:
-                df.at[idx, "gold_frustration"] = ans
-                df.to_csv(CSV, index=False)
-
-        # thread-level outcome, asked once we've reached the thread's last post
-        if need_outcome and not quit_now:
-            print(f"\n{LINE}\nTHREAD {tid} — decide the OUTCOME now that you've seen it.")
+        # thread-level questions, asked once we've reached the thread's last post
+        if (need_outcome or need_frust or need_confusion or need_happiness) and not quit_now:
+            print(f"\n{LINE}\nTHREAD {tid} — decide OUTCOME + EMOTIONS now that "
+                  "you've seen the whole thread.")
             print_full_thread(full_df, tid)
-            print(f"auto outcome: {row['auto_outcome_thread']}")
-            ans = ask_choice(f"THREAD OUTCOME for topic {tid}", OUTCOMES)
-            if ans is None:
-                quit_now = True
-            elif ans != "":
-                df.loc[df["topic_id"] == tid, "gold_outcome"] = ans
-                df.to_csv(CSV, index=False)
+            print(f"auto outcome: {row['auto_outcome_thread']}  |  "
+                  f"auto frustration: {row['auto_frustration']}  |  "
+                  f"auto confusion: {row['auto_confusion']}  |  "
+                  f"auto happiness: {row['auto_happiness']}")
+
+            if need_outcome:
+                ans = ask_choice(f"THREAD OUTCOME for topic {tid}", OUTCOMES)
+                if ans is None:
+                    quit_now = True
+                elif ans != "":
+                    df.loc[df["topic_id"] == tid, "gold_outcome"] = ans
+                    df.to_csv(CSV, index=False)
+
+            if need_frust and not quit_now:
+                ans = ask_bool("FRUSTRATION anywhere in the thread?")
+                if ans is None:
+                    quit_now = True
+                elif ans != "":
+                    df.loc[df["topic_id"] == tid, "gold_frustration"] = ans
+                    df.to_csv(CSV, index=False)
+
+            if need_confusion and not quit_now:
+                ans = ask_bool("CONFUSION anywhere in the thread?")
+                if ans is None:
+                    quit_now = True
+                elif ans != "":
+                    df.loc[df["topic_id"] == tid, "gold_confusion"] = ans
+                    df.to_csv(CSV, index=False)
+
+            if need_happiness and not quit_now:
+                ans = ask_bool("HAPPINESS (solved quickly + genuine positive reaction)?")
+                if ans is None:
+                    quit_now = True
+                elif ans != "":
+                    df.loc[df["topic_id"] == tid, "gold_happiness"] = ans
+                    df.to_csv(CSV, index=False)
 
     df.to_csv(CSV, index=False)
 
@@ -173,7 +196,8 @@ def main():
     done = True
     for _, row in df.iterrows():
         is_initial = str(row["is_initial_post"]).strip().lower() == "true"
-        if _empty(row["gold_outcome"]) or _empty(row["gold_frustration"]):
+        if (_empty(row["gold_outcome"]) or _empty(row["gold_frustration"])
+                or _empty(row["gold_confusion"]) or _empty(row["gold_happiness"])):
             done = False; break
         if not is_initial and _empty(row["gold_reply_types"]):
             done = False; break

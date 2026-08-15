@@ -42,7 +42,7 @@ from collections import Counter
 import pandas as pd
 
 from src import config
-from src.utils.helpers import normalize_text, matched_keywords, tokenize_words
+from src.utils.helpers import matched_keywords, normalize_text, tokenize_words
 
 PROBLEM_TOPIC_LABELS = list(config.PROBLEM_TOPIC_RULES.keys()) + [
     config.PROBLEM_TOPIC_FALLBACK
