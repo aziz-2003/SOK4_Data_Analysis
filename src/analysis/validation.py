@@ -1,23 +1,3 @@
-"""
-Step 6: manual-validation support (the paper's spot-check + inter-coder step).
-
-export_validation_sample() writes a CSV of posts with the auto-suggested labels
-and BLANK gold columns for a human coder to fill in:
-    gold_outcome, gold_reply_types, gold_frustration, gold_confusion,
-    gold_happiness
-
-Because reply-type is the noisiest labeler, the sample over-weights replies (it
-is where disagreements teach us the most about whether the rules are good enough
-or an LLM pass is worth it). Outcome and the three emotions are thread-level
-judgments (outcome_labeling.py, emotion_detection.py), so every row of a
-thread carries the same auto_* value for those columns, same as
-auto_outcome_thread already did.
-
-compute_agreement() compares a filled-in sheet against the auto labels and
-reports simple agreement per task (and per-label F1 for reply-type). Two coders
-can each fill a copy; agreement between them is the inter-coder reliability.
-"""
-
 import ast
 
 import pandas as pd
@@ -33,13 +13,6 @@ def export_validation_sample(
     seed=42,
     overwrite=False,
 ):
-    """Write a manual-coding sheet. Mixes replies (majority) with initial posts
-    so the outcome/emotion context is visible.
-
-    Refuses to overwrite an existing sheet that already has ANY human gold
-    labels unless overwrite=True — re-exporting would destroy manual coding
-    work. Returns the path either way.
-    """
     if not overwrite and _has_gold_labels(out_path):
         print(f"{out_path} already has gold labels — not overwriting "
               f"(pass overwrite=True to force a fresh sample).")
@@ -72,19 +45,17 @@ def export_validation_sample(
         "auto_frustration", "auto_confusion", "auto_happiness",
     ]
     sheet = sample[cols].copy()
-    # blank gold columns for the human coder
-    sheet["gold_outcome"] = ""          # solved/unsolved, binary (thread-level)
-    sheet["gold_reply_types"] = ""      # "; "-separated labels (replies only)
-    sheet["gold_frustration"] = ""      # True/False, thread-level
-    sheet["gold_confusion"] = ""        # True/False, thread-level
-    sheet["gold_happiness"] = ""        # True/False, thread-level
+    sheet["gold_outcome"] = ""
+    sheet["gold_reply_types"] = ""
+    sheet["gold_frustration"] = ""
+    sheet["gold_confusion"] = ""
+    sheet["gold_happiness"] = ""
 
     sheet.to_csv(out_path, index=False)
     return out_path
 
 
 def _has_gold_labels(path):
-    """True if the sheet at `path` exists and has any non-empty gold_* cell."""
     import os
     if not os.path.exists(path):
         return False
@@ -100,9 +71,6 @@ def _has_gold_labels(path):
 
 
 def compute_agreement(filled_path="data/validation_sample.csv"):
-    """Compare filled gold columns against auto labels. Rows with an empty gold
-    cell are skipped for that task. Returns a dict of metrics."""
-    # read as str so empty gold cells stay "" instead of becoming NaN floats
     df = pd.read_csv(filled_path, dtype=str).fillna("")
     for col in ("gold_outcome", "gold_reply_types", "gold_frustration",
                 "gold_confusion", "gold_happiness"):
@@ -111,7 +79,6 @@ def compute_agreement(filled_path="data/validation_sample.csv"):
     is_reply = df["is_initial_post"].astype(str).str.strip().str.lower().ne("true")
     results = {}
 
-    # --- reply-type (multi-label) F1 over replies with a gold value ---
     rt = df[is_reply & df["gold_reply_types"].ne("")]
     if len(rt):
         tp = fp = fn = 0
@@ -131,7 +98,6 @@ def compute_agreement(filled_path="data/validation_sample.csv"):
             "micro_f1": round(f1, 3), "exact_match": round(exact / len(rt), 3),
         }
 
-    # --- emotion (binary, thread-level) accuracy, one per label ---
     for task, gold_col, auto_col in (
         ("frustration", "gold_frustration", "auto_frustration"),
         ("confusion", "gold_confusion", "auto_confusion"),
@@ -145,7 +111,6 @@ def compute_agreement(filled_path="data/validation_sample.csv"):
                 "n": int(len(sub)), "accuracy": round(float((gold == auto).mean()), 3),
             }
 
-    # --- outcome (thread-level) accuracy over labeled rows ---
     oc = df[df["gold_outcome"].ne("")]
     if len(oc):
         acc = (oc["gold_outcome"].str.lower()
@@ -160,7 +125,7 @@ def compute_agreement(filled_path="data/validation_sample.csv"):
 def _to_set(value):
     if not isinstance(value, str) or not value.strip():
         return set()
-    if value.strip().startswith("["):  # tolerate a python list literal
+    if value.strip().startswith("["):
         try:
             return set(ast.literal_eval(value))
         except (ValueError, SyntaxError):

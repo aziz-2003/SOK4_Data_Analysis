@@ -1,21 +1,3 @@
-"""
-Common-problem discovery via semantic clustering (CLAUDE.md Priority 1).
-
-Complements, not replaces, the keyword-based "Scratch concept" categories in
-commun_problems.py. Pipeline: title + initial post -> embeddings -> KMeans ->
-representative discussions -> human-assigned label. Only ever touches
-topic_id/title/post — never outcome, reply_types, or frustration, which is
-what keeps this leak-free (CLAUDE.md section 25): build_clustering_corpus is
-the sole entry point that reads the full labeled-posts frame, and it
-immediately projects down to a three-column frame before anything else in
-this module runs.
-
-Cluster identity is not stable across re-scrapes (new/removed threads shift
-KMeans' geometry and arbitrary cluster indexing), so the human-assigned
-labels in data/cluster_labels.csv are keyed to a corpus+k+model signature and
-reset (not silently carried over) whenever that signature changes.
-"""
-
 import hashlib
 from pathlib import Path
 
@@ -29,8 +11,7 @@ from src.analysis.commun_problems import problem_text
 
 
 class EmbeddingUnavailableError(Exception):
-    """Raised when the embedding model can't be loaded (e.g. no internet on
-    first run, or sentence-transformers isn't installed)."""
+    pass
 
 
 def _content_hash(text):
@@ -38,15 +19,6 @@ def _content_hash(text):
 
 
 def build_clustering_corpus(posts_labeled):
-    """One row per thread: topic_id, title, clustering_text.
-
-    clustering_text is title + initial post only (via commun_problems's
-    problem_text, reused rather than reimplemented). This is the only
-    function in the module that reads the full labeled-posts frame; every
-    other function here only ever sees this narrow projection, a list of
-    strings, or an embedding array — so outcome/reply-type/frustration
-    columns have no path into the clustering input.
-    """
     initials = posts_labeled[posts_labeled["is_initial_post"]].copy()
     initials["clustering_text"] = initials.apply(
         lambda row: problem_text(row.get("title"), row.get("post")), axis=1
@@ -81,12 +53,6 @@ def _save_cache(path, cache):
 
 def embed_texts(texts, model_name=config.EMBEDDING_MODEL_NAME,
                  cache_dir=config.EMBEDDING_CACHE_DIR):
-    """Embed each text with a SentenceTransformer, caching by content hash
-    (not by topic_id, which is reassigned on every re-scrape).
-
-    Raises EmbeddingUnavailableError if the model can't be loaded, so callers
-    can degrade gracefully instead of crashing the pipeline.
-    """
     cache_path = _cache_path(model_name, cache_dir)
     cache = _load_cache(cache_path)
 
@@ -115,11 +81,6 @@ def embed_texts(texts, model_name=config.EMBEDDING_MODEL_NAME,
 
 
 def sweep_k(embeddings, k_values=None, random_state=config.PROBLEM_CLUSTER_RANDOM_STATE):
-    """For each candidate k, fit KMeans and report silhouette + cluster
-    sizes. Does NOT pick a "best" k — CLAUDE.md explicitly forbids choosing k
-    by argmax(silhouette) alone; that judgment call, informed by this report
-    plus representative_discussions, belongs to a human.
-    """
     if k_values is None:
         k_values = config.PROBLEM_CLUSTER_K_RANGE
     n = len(embeddings)
@@ -139,9 +100,6 @@ def sweep_k(embeddings, k_values=None, random_state=config.PROBLEM_CLUSTER_RANDO
 
 def representative_discussions(topic_ids, titles, texts, embeddings, labels, centers,
                                n=config.PROBLEM_CLUSTER_N_REPRESENTATIVES):
-    """Per cluster, the n discussions closest to that cluster's centroid —
-    the artifact a human reads to judge semantic coherence and assign a
-    label."""
     topic_ids = list(topic_ids)
     titles = list(titles)
     texts = list(texts)
@@ -163,17 +121,11 @@ def representative_discussions(topic_ids, titles, texts, embeddings, labels, cen
 
 
 def cluster_signature(topic_ids, k, model_name):
-    """Hash of the corpus + k + model. The staleness key for the hand-written
-    label sheet: if any of these change, cluster N no longer refers to the
-    same population of threads, so old labels must not carry over silently.
-    """
     payload = f"{sorted(int(t) for t in topic_ids)}|{k}|{model_name}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def read_cluster_label_sheet(path=None):
-    """Return the hand-labeled cluster sheet, or None if it doesn't exist
-    yet."""
     path = Path(path or config.CLUSTER_LABELS_PATH)
     if not path.exists():
         return None
@@ -181,12 +133,6 @@ def read_cluster_label_sheet(path=None):
 
 
 def write_cluster_label_sheet(reps, signature, out_path=None):
-    """Refresh-or-no-op: if the sheet already matches this exact
-    corpus+k+model signature, leave it untouched (so hand-written labels
-    survive a repeat run); otherwise regenerate it from scratch with blank
-    labels, since carrying old label text across a signature change would
-    misleadingly imply cluster N means the same thing it used to.
-    """
     path = Path(out_path or config.CLUSTER_LABELS_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -212,14 +158,6 @@ def write_cluster_label_sheet(reps, signature, out_path=None):
 
 
 def cluster_all_problems(posts_labeled, k=None):
-    """One row per thread: topic_id, cluster_id, problem_label.
-
-    The clustering equivalent of commun_problems.label_all_problems. Falls
-    back to cluster_id=-1 / PROBLEM_CLUSTER_INSUFFICIENT_DATA_LABEL when
-    there isn't enough data or the embedding model isn't available, so
-    `analyze` always completes rather than crashing on a missing model
-    download or a too-small corpus.
-    """
     corpus = build_clustering_corpus(posts_labeled)
 
     def _placeholder():

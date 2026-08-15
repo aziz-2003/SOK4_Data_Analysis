@@ -1,39 +1,3 @@
-"""
-Step 3 of the pipeline: EMOTION labeling (RQ3), thread-level, LLM-classified.
-
-Runs AFTER outcome labeling (Step 1) because "Happiness" needs to know
-whether — and how quickly — the thread was solved (see below). Classified by
-an LLM (Groq, config.EMOTION_LLM_MODEL) reading the whole thread once, the
-same transcript shape used for outcome labeling
-(src.utils.helpers.build_thread_transcript), rather than per-post keyword
-matching. This makes emotion a THREAD-level annotation like outcome and
-problem cluster, not a per-post signal aggregated afterward — which is what
-lets "which problems cause the most frustration/confusion/happiness" be
-answered directly by grouping threads on cluster_id.
-
-Labels (multi-label, see src.config.EMOTION_LABELS):
-  Frustration   the OP (mainly) expresses frustration somewhere in the thread
-  Confusion     the OP expresses not understanding, beyond the original ask
-  Happiness     the problem was solved, solved QUICKLY (within
-                config.HAPPINESS_QUICK_MAX_REPLIES replies), and the OP
-                expressed genuine positive feeling about it
-
-Happiness is a hybrid judgment: the LLM reads the text for a genuine positive
-reaction (`happy_reaction`), but the "solved" and "quickly" parts are
-deterministic facts already computed elsewhere (outcome_labeling.py's
-outcome, and the reply count) and are ANDed in here in code — not left to the
-model to reason about numeric thresholds itself.
-
-Needs GROQ_API_KEY in the environment, same as outcome_labeling.py. No
-rule-based fallback.
-
-label_all_emotions runs cache-miss threads in parallel
-(config.GROQ_MAX_CONCURRENCY workers, see helpers.parallel_cached_map) —
-one call at a time would make a 300-topic corpus impractically slow.
-label_thread_emotions (single-thread) stays serial/cache-aware for one-off
-use.
-"""
-
 import pandas as pd
 from pydantic import BaseModel
 
@@ -56,8 +20,6 @@ class ThreadEmotions(BaseModel):
 
 
 def _fetch_emotions(transcript):
-    """One Groq call, no caching. Returns the raw text signal
-    (happy_reaction, not yet gated by outcome/speed)."""
     result = call_groq_json(
         model=config.EMOTION_LLM_MODEL,
         system_prompt=config.EMOTION_LLM_SYSTEM_PROMPT,
@@ -75,7 +37,6 @@ def _fetch_emotions(transcript):
 
 
 def _classify_thread_llm(transcript):
-    """Call Groq once for this thread's transcript (single-item, cache-aware)."""
     cache_path = config.EMOTION_LLM_CACHE_PATH
     cache = load_json_cache(cache_path)
     key = content_hash(transcript)
@@ -96,13 +57,6 @@ def _gate_happiness(raw, outcome, n_replies):
 
 
 def label_thread_emotions(thread_posts, outcome, n_replies):
-    """Label one thread's emotions. Returns dict: frustration, confusion,
-    happiness, emotion_evidence.
-
-    `outcome`/`n_replies` come from outcome_labeling.py's per-thread output —
-    Happiness = happy_reaction (text) AND outcome == "solved" AND
-    n_replies <= config.HAPPINESS_QUICK_MAX_REPLIES (facts, gated in code).
-    """
     transcript = build_thread_transcript(thread_posts)
     result = _classify_thread_llm(transcript)
     return {
@@ -114,13 +68,6 @@ def label_thread_emotions(thread_posts, outcome, n_replies):
 
 
 def label_all_emotions(posts_df, thread_outcomes):
-    """Return a per-thread frame: topic_id, frustration, confusion,
-    happiness, emotion_evidence.
-
-    `thread_outcomes` is outcome_labeling.label_all_outcomes' output — needed
-    up front because Happiness depends on it. Cache-miss threads are
-    classified in parallel — see module docstring.
-    """
     outcome_map = thread_outcomes.set_index("topic_id")["outcome"].to_dict()
     groups = list(posts_df.groupby("topic_id"))
     transcripts = [build_thread_transcript(group) for _, group in groups]

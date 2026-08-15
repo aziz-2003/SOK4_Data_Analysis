@@ -8,24 +8,6 @@ from src.utils.helpers import has_at_least_n_replies
 
 
 def scrape_topics(max_topics=10, out_path=r"data/topics.csv", min_replies=1):
-    """Collect thread rows from the Help with Scripts subforum.
-
-    The study's deliberate scope is min_replies=config.SCRAPE_MIN_REPLIES (5),
-    and is this function's actual default: we analyse threads that actually
-    produced a discussion, since RQ2 is about the support children give each
-    other and a thread with no replies contains none.
-
-    It is a real limitation and belongs in the write-up, not just here. Because
-    the sample is conditioned on reply count, and reply count is also a
-    dependent variable in RQ1 ("how do problem types differ in number of
-    replies"), the reply distribution is truncated from below: per-topic means
-    cannot drop under 5, and differences between topics are compressed. Threads
-    nobody answered are absent entirely, so the corpus cannot say which problems
-    get ignored, and the solved rates sit above the forum's true rate because
-    unanswered threads would skew toward unsolved/unknown rather than solved.
-
-    Pass min_replies=0 for an unfiltered sample if that question is ever taken up.
-    """
     headers = {
         "User-Agent": "SO4K student research project"
     }
@@ -56,7 +38,7 @@ def scrape_topics(max_topics=10, out_path=r"data/topics.csv", min_replies=1):
         for row in rows:
             title_cell = row.find("td", class_="tcl")
             link=row.find('a')["href"]
-            # a thread bumped by a new reply can re-appear on a later page; skip dups
+            
             if link in seen_links:
                 continue
             seen_links.add(link)
