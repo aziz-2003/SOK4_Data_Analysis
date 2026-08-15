@@ -8,12 +8,13 @@ Headless (Agg) matplotlib; every function saves a PNG under out_dir
 import os
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from src.analysis import correlation_analysis as ca
 
-OUTCOME_COLORS = {"solved": "#2e7d32", "unsolved": "#c62828", "unclear": "#9e9e9e"}
+OUTCOME_COLORS = {"solved": "#2e7d32", "unsolved": "#c62828", "unknown": "#9e9e9e"}
 
 
 def _ensure(out_dir):
@@ -66,6 +67,147 @@ def plot_problem_topic_replies(thread_features, out_dir="data/results"):
     ax.set_ylabel("problem topic")
     plt.tight_layout()
     path = f"{out_dir}/problem_topic_replies.png"
+    plt.savefig(path, dpi=120)
+    plt.close()
+    return path
+
+
+def plot_cluster_counts(thread_features, out_dir="data/results"):
+    """Priority 1/3: how often each semantic problem cluster appears.
+
+    Excludes cluster_id == -1 (the insufficient-data / embedding-unavailable
+    placeholder from problem_clustering) so a degraded run doesn't render one
+    misleading giant bar; returns None instead of a path in that case.
+    """
+    _ensure(out_dir)
+    df = ca.problem_cluster_summary(thread_features)
+    df = df[df["cluster_id"] != -1].set_index("problem_label")
+    if df.empty:
+        print("plot_cluster_counts: no clustered threads yet (insufficient "
+              "data or embedding model unavailable) — skipping.")
+        return None
+    ax = df["number_of_threads"].sort_values().plot(kind="barh", figsize=(9, 6),
+                                                     color="#00838f")
+    ax.set_title("Problem clusters by number of threads")
+    ax.set_xlabel("threads")
+    ax.set_ylabel("problem cluster")
+    plt.tight_layout()
+    path = f"{out_dir}/problem_cluster_counts.png"
+    plt.savefig(path, dpi=120)
+    plt.close()
+    return path
+
+
+def plot_cluster_solved_rate(thread_features, out_dir="data/results"):
+    """Priority 3: outcome split within each semantic problem cluster.
+
+    Same insufficient-data guard as plot_cluster_counts.
+    """
+    _ensure(out_dir)
+    df = ca.problem_cluster_summary(thread_features)
+    df = df[df["cluster_id"] != -1].set_index("problem_label")
+    if df.empty:
+        print("plot_cluster_solved_rate: no clustered threads yet — skipping.")
+        return None
+    df["unsolved_rate"] = df["unsolved_threads"] / df["number_of_threads"]
+    df["unknown_rate"] = df["unknown_threads"] / df["number_of_threads"]
+    df = df.sort_values("solved_rate")
+    cols = ["solved_rate", "unsolved_rate", "unknown_rate"]
+    outcomes = ["solved", "unsolved", "unknown"]
+    ax = df[cols].plot(kind="barh", stacked=True, figsize=(10, 6),
+                       color=[OUTCOME_COLORS[o] for o in outcomes])
+    ax.set_title("Outcome distribution within each problem cluster")
+    ax.set_xlabel("share of threads")
+    ax.set_ylabel("problem cluster")
+    ax.legend(outcomes, title="outcome", bbox_to_anchor=(1.01, 1), loc="upper left")
+    plt.tight_layout()
+    path = f"{out_dir}/problem_cluster_solved_rate.png"
+    plt.savefig(path, dpi=120)
+    plt.close()
+    return path
+
+
+def plot_cluster_solved_rate_vs_replies(thread_features, out_dir="data/results"):
+    """Scatter: mean replies per thread (engagement) vs solved rate, one
+    point per problem cluster, sized by thread count — does more discussion
+    go with a problem getting solved, or not? Same insufficient-data guard
+    as plot_cluster_counts.
+    """
+    _ensure(out_dir)
+    df = ca.problem_cluster_summary(thread_features)
+    df = df[df["cluster_id"] != -1]
+    if df.empty:
+        print("plot_cluster_solved_rate_vs_replies: no clustered threads yet — skipping.")
+        return None
+    fig, ax = plt.subplots(figsize=(9, 6))
+    ax.scatter(df["mean_replies"], df["solved_rate"],
+              s=df["number_of_threads"] * 40, color="#1565c0",
+              alpha=0.7, edgecolor="white", linewidth=1)
+    for _, row in df.iterrows():
+        ax.annotate(row["problem_label"], (row["mean_replies"], row["solved_rate"]),
+                   fontsize=8, xytext=(6, 4), textcoords="offset points")
+    ax.set_title("Solved rate vs engagement, by problem cluster\n"
+                 "(point size = number of threads)")
+    ax.set_xlabel("mean replies per thread (engagement)")
+    ax.set_ylabel("solved rate")
+    ax.set_ylim(-0.05, 1.05)
+    plt.tight_layout()
+    path = f"{out_dir}/problem_cluster_solved_rate_vs_replies.png"
+    plt.savefig(path, dpi=120)
+    plt.close()
+    return path
+
+
+def plot_cluster_reply_type_sums(thread_features, out_dir="data/results"):
+    """Sum of each reply type's occurrences per problem cluster — reply-type
+    composition by problem set (what kind of help threads about this
+    problem tend to get). Companion to plot_reply_type_solved_rate, which
+    answers which reply type goes with a higher solved rate overall rather
+    than per-cluster. Same insufficient-data guard as plot_cluster_counts.
+    """
+    _ensure(out_dir)
+    df = ca.problem_cluster_reply_type_summary(thread_features)
+    df = df[df["cluster_id"] != -1].set_index("problem_label")
+    if df.empty:
+        print("plot_cluster_reply_type_sums: no clustered threads yet — skipping.")
+        return None
+    cols = [c for c in ca.REPLY_TYPE_LABELS if c in df.columns]
+    ax = df[cols].plot(kind="barh", stacked=True, figsize=(11, 6))
+    ax.set_title("Reply-type composition (sum of occurrences) by problem cluster")
+    ax.set_xlabel("total reply-type occurrences")
+    ax.set_ylabel("problem cluster")
+    ax.legend(title="reply type", bbox_to_anchor=(1.01, 1), loc="upper left")
+    plt.tight_layout()
+    path = f"{out_dir}/problem_cluster_reply_type_sums.png"
+    plt.savefig(path, dpi=120)
+    plt.close()
+    return path
+
+
+EMOTION_COLORS = {"Frustration": "#e64a19", "Confusion": "#f9a825", "Happiness": "#2e7d32"}
+
+
+def plot_cluster_emotion_rates(thread_features, out_dir="data/results"):
+    """Which problem clusters are associated with the most frustration,
+    confusion, or happiness. Same insufficient-data guard as
+    plot_cluster_counts.
+    """
+    _ensure(out_dir)
+    df = ca.problem_cluster_emotion_summary(thread_features)
+    df = df[df["cluster_id"] != -1].set_index("problem_label")
+    if df.empty:
+        print("plot_cluster_emotion_rates: no clustered threads yet — skipping.")
+        return None
+    cols = [f"{label.lower()}_rate" for label in ca.EMOTION_LABELS]
+    df = df.sort_values(cols[0])
+    ax = df[cols].plot(kind="barh", figsize=(10, 6),
+                       color=[EMOTION_COLORS[label] for label in ca.EMOTION_LABELS])
+    ax.set_title("Emotion rates by problem cluster")
+    ax.set_xlabel("share of threads in cluster")
+    ax.set_ylabel("problem cluster")
+    ax.legend(ca.EMOTION_LABELS, title="emotion", bbox_to_anchor=(1.01, 1), loc="upper left")
+    plt.tight_layout()
+    path = f"{out_dir}/problem_cluster_emotion_rates.png"
     plt.savefig(path, dpi=120)
     plt.close()
     return path
@@ -157,16 +299,22 @@ def plot_replies_by_outcome(thread_features, out_dir="data/results"):
 
 
 def plot_all(thread_features, out_dir="data/results"):
-    return [
+    figs = [
         plot_problem_topic_counts(thread_features, out_dir),
         plot_problem_topic_solved_rate(thread_features, out_dir),
         plot_problem_topic_replies(thread_features, out_dir),
+        plot_cluster_counts(thread_features, out_dir),
+        plot_cluster_solved_rate(thread_features, out_dir),
+        plot_cluster_solved_rate_vs_replies(thread_features, out_dir),
+        plot_cluster_reply_type_sums(thread_features, out_dir),
+        plot_cluster_emotion_rates(thread_features, out_dir),
         plot_reply_type_by_outcome(thread_features, out_dir),
         plot_reply_type_solved_rate(thread_features, out_dir),
         plot_emotion_by_outcome(thread_features, out_dir),
         plot_frustration_by_outcome(thread_features, out_dir),
         plot_replies_by_outcome(thread_features, out_dir),
     ]
+    return [p for p in figs if p]
 
 
 if __name__ == "__main__":

@@ -1,39 +1,78 @@
 """
-Step 1 of the pipeline: thread OUTCOME labeling (solved / unsolved / unclear).
+Step 1 of the pipeline: thread OUTCOME labeling (solved / unsolved / unknown).
 
 Runs BEFORE reply-type / emotion analysis because it is the target variable for
 the later correlation ("which reply types go with a higher solved rate?").
 
-Rules (keyword-based, from src.config.OUTCOME_SIGNALS), scanned over the posts
-AFTER the initial post:
+Classified by an LLM (Groq, config.OUTCOME_LLM_MODEL) reading the whole
+thread — title, initial post, and every reply tagged by who wrote it — rather
+than keyword matching, so implied resolutions aren't missed just because they
+don't match a fixed phrase list. The methodology (OP-priority, last-signal-
+wins, no evidence => unknown, NOT unsolved) lives in
+config.OUTCOME_LLM_SYSTEM_PROMPT and is enforced by the model, not by code
+here.
 
-  * OP-priority: a confirmation from the original poster is the most reliable
-    signal that *their* problem was (not) resolved, so OP posts are considered
-    first. Only if the OP never gives a signal do we fall back to any post.
-  * last-signal-wins: if a solved signal is later contradicted by an
-    "it still doesn't work" (the paper's ordering pitfall), the later signal
-    decides. Implemented by walking posts in order and keeping the last hit.
-  * bare "thanks" is NOT a solved signal (see config) -> stays unclear.
+Needs GROQ_API_KEY in the environment. There is no rule-based fallback: if
+the key is missing or the API is unreachable, this raises rather than
+silently mislabeling.
+
+label_all_outcomes runs cache-miss threads in parallel
+(config.GROQ_MAX_CONCURRENCY workers, see helpers.parallel_cached_map) —
+one call at a time would make a 300-topic corpus impractically slow.
+label_thread_outcome (single-thread) stays serial/cache-aware for one-off
+use, e.g. debugging a single thread.
 """
 
+from typing import Literal
+
 import pandas as pd
+from pydantic import BaseModel
 
 from src import config
-from src.utils.helpers import normalize_text, matched_phrases
+from src.utils.helpers import (
+    build_thread_transcript,
+    call_groq_json,
+    content_hash,
+    load_json_cache,
+    parallel_cached_map,
+    save_json_cache,
+)
 
 
-def _signal_for_post(text):
-    """Return ('solved'|'unsolved', matched_phrases) or (None, [])."""
-    norm = normalize_text(text)
-    solved_hits = matched_phrases(norm, config.OUTCOME_SIGNALS["solved"])
-    unsolved_hits = matched_phrases(norm, config.OUTCOME_SIGNALS["unsolved"])
-    # unsolved takes precedence *within a single post* ("that helped at first
-    # but it still doesn't work") -> the post is expressing an unresolved state.
-    if unsolved_hits:
-        return "unsolved", unsolved_hits
-    if solved_hits:
-        return "solved", solved_hits
-    return None, []
+class OutcomeLabel(BaseModel):
+    outcome: Literal["solved", "unsolved", "unknown"]
+    evidence: str
+
+
+def _fetch_outcome(transcript):
+    """One Groq call, no caching (caching is the caller's job — see
+    _classify_thread_llm for single-item use, label_all_outcomes for the
+    parallel batch path)."""
+    result = call_groq_json(
+        model=config.OUTCOME_LLM_MODEL,
+        system_prompt=config.OUTCOME_LLM_SYSTEM_PROMPT,
+        user_content=transcript,
+        schema_model=OutcomeLabel,
+        max_completion_tokens=2048,
+        feature_description="Outcome labeling",
+    )
+    return {"outcome": result.outcome, "evidence": result.evidence}
+
+
+def _classify_thread_llm(transcript):
+    """Call Groq once for this thread's transcript (single-item, cache-aware).
+    Returns (outcome, evidence).
+    """
+    cache_path = config.OUTCOME_LLM_CACHE_PATH
+    cache = load_json_cache(cache_path)
+    key = content_hash(transcript)
+
+    if key not in cache:
+        cache[key] = _fetch_outcome(transcript)
+        save_json_cache(cache_path, cache)
+
+    entry = cache[key]
+    return entry["outcome"], entry["evidence"]
 
 
 def label_thread_outcome(thread_posts):
@@ -41,44 +80,35 @@ def label_thread_outcome(thread_posts):
 
     Returns dict: outcome, outcome_reason.
     """
-    posts = thread_posts.sort_values("post_order")
-    replies = posts[~posts["is_initial_post"]]
-
-    op_signal = None
-    op_reason = None
-    any_signal = None
-    any_reason = None
-
-    for _, row in replies.iterrows():
-        signal, hits = _signal_for_post(row["post"])
-        if signal is None:
-            continue
-        any_signal, any_reason = signal, hits            # last-wins overall
-        if bool(row.get("is_op_post", False)):
-            op_signal, op_reason = signal, hits          # last-wins among OP
-
-    if op_signal is not None:
-        return {"outcome": op_signal,
-                "outcome_reason": f"op:{'|'.join(op_reason)}"}
-    if any_signal is not None:
-        return {"outcome": any_signal,
-                "outcome_reason": f"other:{'|'.join(any_reason)}"}
-    return {"outcome": "unclear", "outcome_reason": ""}
+    transcript = build_thread_transcript(thread_posts)
+    outcome, evidence = _classify_thread_llm(transcript)
+    return {"outcome": outcome, "outcome_reason": evidence}
 
 
 def label_all_outcomes(posts_df):
     """Return a per-thread frame: topic_id, title, poster, outcome,
-    outcome_reason, n_posts, n_replies."""
+    outcome_reason, n_posts, n_replies.
+
+    Cache-miss threads are classified in parallel — see module docstring.
+    """
+    groups = list(posts_df.groupby("topic_id"))
+    transcripts = [build_thread_transcript(group) for _, group in groups]
+
+    results = parallel_cached_map(
+        _fetch_outcome, transcripts, key_fn=lambda t: t,
+        cache_path=config.OUTCOME_LLM_CACHE_PATH,
+        max_workers=config.GROQ_MAX_CONCURRENCY,
+    )
+
     rows = []
-    for topic_id, group in posts_df.groupby("topic_id"):
-        res = label_thread_outcome(group)
+    for (topic_id, group), res in zip(groups, results):
         first = group.iloc[0]
         rows.append({
             "topic_id": topic_id,
             "title": first.get("title"),
             "poster": first.get("poster"),
             "outcome": res["outcome"],
-            "outcome_reason": res["outcome_reason"],
+            "outcome_reason": res["evidence"],
             "n_posts": len(group),
             "n_replies": int((~group["is_initial_post"]).sum()),
         })

@@ -1,46 +1,48 @@
 """
-LLM reply-type labeler (Claude Haiku 4.5) — drop-in for the rule-based
-`interaction_analysis.label_reply_type`.
+LLM reply-type labeler (Groq, free tier) — the DEFAULT reply-type labeler
+(see interaction_analysis.label_all_reply_types). Drop-in for the rule-based
+`interaction_analysis.label_reply_type`, same signature:
+`label_reply_type_llm(text) -> (labels, evidence)`.
 
-Same signature: `label_reply_type_llm(text) -> (labels, evidence)`, so it plugs
-straight into `label_all_reply_types(posts_df, labeler=...)`.
-
-Why this exists: the rule-based labeler scored F1 0.57 on the 40 gold replies,
-with Clarification Question (recall 0.10) and Encouragement (recall 0.43)
-essentially unreachable by keywords — those are semantic judgments. This pass
-hands reply-type (only) to Haiku; outcome + frustration stay rule-based.
+Why this is the default: the rule-based labeler scored F1 0.57-0.60 on the
+gold replies, with Clarification Question and Encouragement essentially
+unreachable by keywords — those are semantic judgments. The rule-based
+labeler (interaction_analysis.label_reply_type) is still in the codebase and
+can be passed explicitly via `label_all_reply_types(posts_df,
+labeler=label_reply_type)` if ever needed for comparison.
 
 Design notes
-  * Structured outputs (a boolean per label) guarantee a valid multi-label
-    result — no parsing of free text, every label explicitly decided.
+  * Structured outputs (a boolean per label, requested via Groq's JSON mode)
+    guarantee a valid multi-label result — no parsing of free text, every
+    label explicitly decided.
   * The 5 labels and their definitions come from the paper (see src.config).
-  * Haiku 4.5 does not support adaptive thinking / effort, so neither is set.
-  * The label definitions live in a cached system prompt (stable across every
-    reply); only the reply text varies per request.
+  * Cached per-reply by content hash (config.REPLY_TYPE_LLM_CACHE_PATH) since
+    a corpus has hundreds/thousands of replies and `analyze` is re-run often
+    during iteration — without this every run would re-call Groq for every
+    reply.
+  * label_reply_types_batch classifies cache-miss replies in parallel
+    (config.GROQ_MAX_CONCURRENCY workers) — this is the path
+    interaction_analysis.label_all_reply_types uses by default; one call at
+    a time would make a 300-topic corpus (thousands of replies)
+    impractically slow. label_reply_type_llm (single-item) stays
+    serial/cache-aware for one-off use.
 
-Auth: needs ANTHROPIC_API_KEY in the environment, or an `ant auth login`
-profile. Model + label set are module constants so a later swap is one edit.
-
-Cost note: for the full ~100-thread run (hundreds of short replies), prefer the
-Batch API (`label_texts_batch`, 50% cheaper, ~1h turnaround) over per-reply
-calls.
+Auth: needs GROQ_API_KEY in the environment (free key at console.groq.com).
+MODEL is config.REPLY_TYPE_LLM_MODEL; the label set and system prompt live in
+src.config (REPLY_TYPE_LLM_FIELD_LABELS / REPLY_TYPE_LLM_SYSTEM_PROMPT) so a
+label change is one edit there.
 """
 
 from pydantic import BaseModel
 
 from src import config
-
-MODEL = "claude-haiku-4-5"
-
-# Ordered to match config.REPLY_TYPE_RULES + fallback. Pydantic field name ->
-# canonical label string used everywhere else in the pipeline.
-_FIELD_TO_LABEL = {
-    "concrete_suggestion": "Concrete Suggestion",
-    "explanation": "Explanation",
-    "clarification_question": "Clarification Question",
-    "encouragement_positive_reaction": "Encouragement / Positive Reaction",
-    "off_topic_unclear": "Off-topic / Unclear",
-}
+from src.utils.helpers import (
+    call_groq_json,
+    content_hash,
+    load_json_cache,
+    parallel_cached_map,
+    save_json_cache,
+)
 
 
 class ReplyTypeLabels(BaseModel):
@@ -52,135 +54,69 @@ class ReplyTypeLabels(BaseModel):
     off_topic_unclear: bool
 
 
-SYSTEM_PROMPT = """You label replies from the Scratch programming help forum \
-(scratch.mit.edu/discuss) — a Q&A forum where mostly young users help each \
-other with Scratch projects. You are given a single reply to a help thread.
-
-Assign each of these 5 reply-type labels as true or false. A reply can have \
-MORE THAN ONE label (multi-label). Rendered Scratch code is wrapped in \
-[Scratch code] ... [/Scratch code] markers.
-
-- concrete_suggestion: proposes a concrete action or fix to try \
-("try using...", "you need to...", "use this block", posts a code snippet as a fix).
-- explanation: explains a cause, reason, or how something works \
-("this happens because...", "the reason is...", "this checks whether...").
-- clarification_question: asks the original poster something to understand the \
-problem better ("what do you mean?", "can you show your script?", \
-"so would X be Y?"). Count it whether or not it ends with a question mark.
-- encouragement_positive_reaction: encouragement or a positive/grateful \
-reaction WITHOUT giving a concrete solution ("you're close!", "nice try", \
-"thanks so much, that helps!", "you're welcome").
-- off_topic_unclear: does not fit any label above — off-topic chatter, \
-collaboration/recruitment talk, "+1"/"same" noise, or anything unclear.
-
-Rules:
-- Set off_topic_unclear = true ONLY when none of the other four apply.
-- Judge by meaning, not keywords. A question phrased without "?" is still a \
-clarification_question; an "Actually, you need..." correction is an explanation \
-(and often a concrete_suggestion too).
-- This is independent of emotion/frustration — do not consider tone."""
-
-
-_client = None
-
-
-def _get_client():
-    """Lazily construct one Anthropic client (reused across calls)."""
-    global _client
-    if _client is None:
-        import anthropic  # imported lazily so the rule-based path needs no SDK
-        _client = anthropic.Anthropic()
-    return _client
-
-
-def _labels_from_result(result):
-    """Map a ReplyTypeLabels result -> (labels list, evidence dict)."""
-    flags = {field: getattr(result, field) for field in _FIELD_TO_LABEL}
-    labels = [_FIELD_TO_LABEL[f] for f, on in flags.items() if on]
+def _labels_from_flags(flags):
+    """Map a {field: bool} dict -> labels list (fallback if none set)."""
+    labels = [config.REPLY_TYPE_LLM_FIELD_LABELS[f] for f, on in flags.items() if on]
     if not labels:
         labels = [config.REPLY_TYPE_FALLBACK]
-    return labels, {"llm_flags": flags}
+    return labels
+
+
+def _fetch_reply_type(text):
+    """One Groq call, no caching (caching is the caller's job)."""
+    result = call_groq_json(
+        model=config.REPLY_TYPE_LLM_MODEL,
+        system_prompt=config.REPLY_TYPE_LLM_SYSTEM_PROMPT,
+        user_content=f"Reply:\n\n{text}",
+        schema_model=ReplyTypeLabels,
+        max_completion_tokens=1536,
+        feature_description="Reply-type labeling",
+    )
+    return {field: getattr(result, field) for field in config.REPLY_TYPE_LLM_FIELD_LABELS}
 
 
 def label_reply_type_llm(text):
-    """Drop-in for rule-based label_reply_type. Returns (labels, evidence)."""
-    client = _get_client()
-    response = client.messages.parse(
-        model=MODEL,
-        max_tokens=256,
-        system=[{
-            "type": "text",
-            "text": SYSTEM_PROMPT,
-            "cache_control": {"type": "ephemeral"},  # stable prefix across replies
-        }],
-        messages=[{"role": "user", "content": f"Reply:\n\n{text}"}],
-        output_format=ReplyTypeLabels,
-    )
-    return _labels_from_result(response.parsed_output)
-
-
-def label_texts_batch(texts):
-    """Cheaper bulk path for the full run via the Batch API (50% off, async).
-
-    Returns a list of label-lists aligned to `texts`. Use for the ~100-thread
-    scale run; per-reply `label_reply_type_llm` is fine for the 40-row
-    validation.
+    """Drop-in for rule-based label_reply_type (single-item, cache-aware).
+    Returns (labels, evidence).
     """
-    import time
+    cache_path = config.REPLY_TYPE_LLM_CACHE_PATH
+    cache = load_json_cache(cache_path)
+    key = content_hash(text or "")
 
-    from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
-    from anthropic.types.messages.batch_create_params import Request
+    if key not in cache:
+        cache[key] = _fetch_reply_type(text)
+        save_json_cache(cache_path, cache)
 
-    # structured-output schema for the raw (non-.parse) batch path
-    schema = ReplyTypeLabels.model_json_schema()
-    schema["additionalProperties"] = False
-    output_config = {"format": {"type": "json_schema", "schema": schema}}
+    flags = cache[key]
+    return _labels_from_flags(flags), {"llm_flags": flags}
 
-    client = _get_client()
-    requests = [
-        Request(
-            custom_id=f"reply-{i}",
-            params=MessageCreateParamsNonStreaming(
-                model=MODEL,
-                max_tokens=256,
-                system=[{"type": "text", "text": SYSTEM_PROMPT,
-                         "cache_control": {"type": "ephemeral"}}],
-                messages=[{"role": "user", "content": f"Reply:\n\n{t}"}],
-                output_config=output_config,
-            ),
-        )
-        for i, t in enumerate(texts)
-    ]
-    batch = client.messages.batches.create(requests=requests)
-    while client.messages.batches.retrieve(batch.id).processing_status != "ended":
-        time.sleep(30)
 
-    out = [None] * len(texts)
-    for result in client.messages.batches.results(batch.id):
-        idx = int(result.custom_id.split("-")[1])
-        if result.result.type == "succeeded":
-            text = next(b.text for b in result.result.message.content
-                        if b.type == "text")
-            parsed = ReplyTypeLabels.model_validate_json(text)
-            out[idx], _ = _labels_from_result(parsed)
-        else:
-            out[idx] = [config.REPLY_TYPE_FALLBACK]
-    return out
+def label_reply_types_batch(texts):
+    """Batch entry point: classifies many replies at once, running
+    cache-miss replies in parallel. Returns a list of (labels, evidence)
+    aligned to `texts`.
+    """
+    flags_list = parallel_cached_map(
+        _fetch_reply_type, texts, key_fn=lambda t: t or "",
+        cache_path=config.REPLY_TYPE_LLM_CACHE_PATH,
+        max_workers=config.GROQ_MAX_CONCURRENCY,
+    )
+    return [(_labels_from_flags(flags), {"llm_flags": flags}) for flags in flags_list]
 
 
 if __name__ == "__main__":
-    # Re-label the validation sample's replies with Haiku, keeping the gold
+    # Re-label the validation sample's replies with Groq, keeping the gold
     # columns, then score against gold — the same comparison used for the rules.
     import json
+
     import pandas as pd
+
     from src.analysis.validation import compute_agreement
 
-    # Credentials come from ANTHROPIC_API_KEY or an `ant auth login` profile;
-    # the SDK raises a clear error here if neither is present.
     CSV = "data/validation_sample.csv"
     df = pd.read_csv(CSV, dtype=str).fillna("")
     is_reply = df["is_initial_post"].str.lower().ne("true")
-    print(f"Labeling {int(is_reply.sum())} replies with {MODEL} ...")
+    print(f"Labeling {int(is_reply.sum())} replies with {config.REPLY_TYPE_LLM_MODEL} ...")
     for idx, row in df[is_reply].iterrows():
         labels, _ = label_reply_type_llm(row["post"])
         df.at[idx, "auto_reply_types"] = "; ".join(labels)

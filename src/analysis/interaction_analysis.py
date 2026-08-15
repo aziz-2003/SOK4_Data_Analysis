@@ -5,22 +5,30 @@ Labels (from src.config.REPLY_TYPE_RULES + fallback):
   Concrete Suggestion, Explanation, Clarification Question,
   Encouragement / Positive Reaction, Off-topic / Unclear
 
-Notes
+DEFAULT LABELER IS THE LLM (Groq, see reply_type_llm.py), not the rule-based
+`label_reply_type` below — the rules only scored F1 0.57-0.60 on the gold
+sample, with Clarification Question and Encouragement essentially unreachable
+by keywords (semantic judgments). `label_reply_type`/`_match_labels` stay
+here as a reusable, explicitly-invokable alternative
+(`label_all_reply_types(posts_df, labeler=label_reply_type)`), not deleted,
+since they're still the only fully offline/deterministic path and the
+historical F1 comparison depends on them.
+
+Notes on the rule-based path specifically
   * Multi-label: a reply keeps every label whose rule fires
     (e.g. "try this because ..." -> Concrete Suggestion + Explanation).
   * Clarification Question requires BOTH a hint phrase AND a '?'.
   * Very short / low-content replies ("+1", "same") short-circuit to
     Off-topic / Unclear.
-  * Only replies are labeled; the initial post is the question, not a reply.
 
-This is the noisiest labeler (overlapping phrasing), so it is the primary focus
-of the manual validation sample.
+Only replies are labeled either way; the initial post is the question, not a
+reply. OP Follow-up (the 6th, structural label) is applied in
+label_all_reply_types regardless of which text labeler is used.
 """
 
-import pandas as pd
 
 from src import config
-from src.utils.helpers import normalize_text, matched_phrases
+from src.utils.helpers import matched_phrases, normalize_text
 
 
 def label_reply_type(text):
@@ -87,13 +95,23 @@ def label_all_reply_types(posts_df, labeler=None):
     """Add reply-type columns to a copy of the post frame (replies only get
     labels; initial posts are left with an empty label list).
 
-    `labeler` is a callable text -> (labels, evidence); defaults to the
-    rule-based `label_reply_type`. Pass
-    `src.analysis.reply_type_llm.label_reply_type_llm` for the Claude pass.
+    `labeler` is a callable text -> (labels, evidence); defaults to None,
+    meaning the LLM (Groq) labeler in reply_type_llm.py — used via its batch
+    path (label_reply_types_batch) so cache-miss replies are classified in
+    parallel instead of one Groq call at a time (matters a lot once a
+    corpus has thousands of replies). Pass `labeler=label_reply_type` for
+    the rule-based path instead, which runs the normal per-row loop since
+    it's a local computation with nothing to parallelize.
     """
-    if labeler is None:
-        labeler = label_reply_type
     df = posts_df.copy()
+    is_reply = ~df["is_initial_post"]
+
+    if labeler is None:
+        from src.analysis.reply_type_llm import label_reply_types_batch
+        batch_results = iter(label_reply_types_batch(df.loc[is_reply, "post"].tolist()))
+    else:
+        batch_results = None
+
     labels_col = []
     evidence_col = []
     for _, row in df.iterrows():
@@ -101,7 +119,8 @@ def label_all_reply_types(posts_df, labeler=None):
             labels_col.append([])
             evidence_col.append({})
             continue
-        labels, evidence = labeler(row["post"])
+        labels, evidence = next(batch_results) if batch_results is not None \
+            else labeler(row["post"])
 
         # OP Follow-up is structural — it depends on who wrote the reply, not on
         # its wording, so it is applied here rather than inside the text

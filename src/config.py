@@ -6,9 +6,10 @@ rule-based labelers stay transparent, deterministic and reproducible (the
 approach the paper prescribes: "labels are first suggested automatically using
 keyword and punctuation rules", then manually spot-checked).
 
-Because each labeler reads its rules from this module, swapping a single label
-family for an LLM pass (e.g. Claude for reply-type) later is a drop-in change
-here, not a rewrite of the analysis code.
+Because each labeler reads its rules from this module, swapping a label
+family between a rule-based pass and an LLM pass (outcome, reply-type, and
+emotion are all LLM-based by default now, via Groq's free tier) is a
+drop-in change here, not a rewrite of the analysis code.
 
 Phrase matching convention: text is normalized (lowercased, curly quotes ->
 straight) before matching, and phrases are matched as substrings. Keep phrases
@@ -16,37 +17,75 @@ lowercase and apostrophe-normalized to match `normalize_text` in
 src/utils/helpers.py.
 """
 
-# ---------------------------------------------------------------------------
-# 1. Thread OUTCOME signals  ->  solved / unsolved / unclear
-# ---------------------------------------------------------------------------
-# Scanned over the posts AFTER the initial post. Bare "thanks"/"thx" is
-# intentionally NOT a solved signal on its own (the paper's known false-positive:
-# gratitude without confirmation that the problem was actually resolved).
+# How many Groq calls the outcome/reply-type/emotion batch labelers run at
+# once (see src.utils.helpers.parallel_cached_map). Cache hits never count
+# against this — only fresh calls do. Kept conservative rather than maxed
+# out: too high risks tripping the free-tier rate limit, which just turns
+# into retries (see call_groq_json) rather than a hard failure, but is
+# still slower than a well-chosen number. Raise this if a 300-topic run
+# isn't hitting rate limits and you want it faster; lower it if you see
+# repeated retry messages.
+GROQ_MAX_CONCURRENCY = 5
 
-OUTCOME_SIGNALS = {
-    "solved": [
-        "it works now", "works now", "now it works", "now it is working",
-        "it's working", "its working", "it is working", "working now",
-        "it worked", "that worked", "this works", "it does work now",
-        "that helped", "that helps", "it helped", "this helped", "this helps",
-        "helped a lot", "helps a lot", "that fixed", "fixed it", "fixed now",
-        "is fixed", "i fixed", "solved it", "that solved", "solved my problem",
-        "problem solved", "all good now", "it's all good", "its all good",
-        "got it working", "got it to work", "that did the trick",
-        "did the trick", "that was it", "perfect thanks", "thanks that worked",
-    ],
-    "unsolved": [
-        "still doesn't work", "still does not work", "still not working",
-        "still not work", "still fails", "still failing", "still broken",
-        "still the same", "still an issue", "still a problem", "still stuck",
-        "that did not help", "that didn't help", "didn't help", "did not help",
-        "doesn't help", "does not help", "did not work", "didn't work",
-        "does not work", "doesn't work", "won't work", "will not work",
-        "tried that but", "i tried that", "i've tried that", "nothing works",
-        "nothing worked", "no luck", "doesn't fix", "does not fix",
-        "that's not it", "not what i", "same problem", "same issue",
-    ],
-}
+# ---------------------------------------------------------------------------
+# 1. Thread OUTCOME (solved / unsolved / unknown) — LLM-classified
+# ---------------------------------------------------------------------------
+# See src/analysis/outcome_labeling.py. Classified by an LLM (Groq, free
+# tier) reading the whole thread, not keyword matching — keyword rules could
+# only catch threads where the resolution was stated in one of a fixed list
+# of phrases, and silently missed everything implied instead.
+#
+# Three-way by deliberate choice: "unsolved" requires actual evidence the
+# problem was NOT resolved (an explicit "still doesn't work"-style signal);
+# threads with no evidence either way — which observationally is most of
+# them, since children often just stop replying once something's fixed —
+# get "unknown" instead of being silently folded into "unsolved". This
+# keeps "confirmed still broken" distinguishable from "we don't know",
+# which matters for e.g. downstream reporting: those are different claims.
+
+OUTCOME_LABELS = ("solved", "unsolved", "unknown")
+
+OUTCOME_LLM_MODEL = "llama-3.1-8b-instant"  # no reasoning-token overhead; ~10x cheaper per call in TPM budget than a gpt-oss reasoning model
+
+# Cached per-thread by content hash (data/outcome_llm_cache.json) since
+# `analyze` is re-run often during iteration and re-classifying every thread
+# every time would be wasteful — see outcome_labeling.py.
+OUTCOME_LLM_CACHE_PATH = "data/outcome_llm_cache.json"
+
+OUTCOME_LLM_SYSTEM_PROMPT = """You are analyzing a discussion thread from the Scratch programming help \
+forum (scratch.mit.edu/discuss), where mostly young users ask for help with \
+Scratch projects and other users reply with help.
+
+You will be given the thread's title, the original poster's (OP) initial \
+post, and every reply in chronological order, each labeled with who wrote \
+it (OP or another user).
+
+Decide whether the OP's original problem was SOLVED, UNSOLVED, or UNKNOWN.
+
+Rules:
+1. Only mark it SOLVED when there is credible evidence the OP's problem \
+was actually resolved. Signals from the OP matter most.
+2. Do NOT mark it SOLVED just because someone gave an answer, someone \
+posted code, another user said their suggestion should work, or the \
+thread has many replies. A suggestion being posted is not the same as \
+it being confirmed to have worked.
+3. Only mark it UNSOLVED when there is credible evidence the problem was \
+NOT resolved — e.g. the OP (or the thread generally) says a suggestion \
+didn't work, the problem is still happening, or similar.
+4. If multiple outcome signals appear over time, the most recent \
+meaningful one wins. Example: the OP says "thanks, it works!" early on, \
+then later says "actually it still doesn't work" — the thread is unsolved.
+5. If there is no reliable evidence either way (the OP never confirmed \
+anything, replies just trail off, the thread goes quiet), mark it UNKNOWN. \
+Do not guess SOLVED or UNSOLVED without real evidence — UNKNOWN is the \
+correct answer when the thread genuinely doesn't say.
+6. Do not infer SOLVED just because a reply looks technically correct; \
+only actual confirmation (ideally from the OP) counts.
+
+Respond with a JSON object matching this schema:
+  "outcome": "solved", "unsolved", or "unknown"
+  "evidence": a short quote or paraphrase from the thread that justifies \
+your decision, or an empty string if there is no evidence either way."""
 
 # ---------------------------------------------------------------------------
 # 2. REPLY-TYPE rules (multi-label, 5 paper labels)
@@ -135,93 +174,140 @@ REPLY_TYPE_LABELS = (
     list(REPLY_TYPE_RULES.keys()) + [REPLY_TYPE_OP_FOLLOWUP, REPLY_TYPE_FALLBACK]
 )
 
+# LLM path (src/analysis/reply_type_llm.py): natural-language definitions of
+# the same 5 reply-type labels, used to prompt Claude, plus the boolean-field
+# -> canonical-label mapping. Kept here, next to the rule-based phrase rules
+# above, since both define the same label set for the same purpose (see the
+# module docstring for why the LLM pass exists).
+REPLY_TYPE_LLM_FIELD_LABELS = {
+    "concrete_suggestion": "Concrete Suggestion",
+    "explanation": "Explanation",
+    "clarification_question": "Clarification Question",
+    "encouragement_positive_reaction": "Encouragement / Positive Reaction",
+    "off_topic_unclear": REPLY_TYPE_FALLBACK,
+}
+
+REPLY_TYPE_LLM_SYSTEM_PROMPT = """You label replies from the Scratch programming help forum \
+(scratch.mit.edu/discuss) — a Q&A forum where mostly young users help each \
+other with Scratch projects. You are given a single reply to a help thread.
+
+Assign each of these 5 reply-type labels as true or false. A reply can have \
+MORE THAN ONE label (multi-label). Rendered Scratch code is wrapped in \
+[Scratch code] ... [/Scratch code] markers.
+
+- concrete_suggestion: proposes a concrete action or fix to try \
+("try using...", "you need to...", "use this block", posts a code snippet as a fix).
+- explanation: explains a cause, reason, or how something works \
+("this happens because...", "the reason is...", "this checks whether...").
+- clarification_question: asks the original poster something to understand the \
+problem better ("what do you mean?", "can you show your script?", \
+"so would X be Y?"). Count it whether or not it ends with a question mark.
+- encouragement_positive_reaction: encouragement or a positive/grateful \
+reaction WITHOUT giving a concrete solution ("you're close!", "nice try", \
+"thanks so much, that helps!", "you're welcome").
+- off_topic_unclear: does not fit any label above — off-topic chatter, \
+collaboration/recruitment talk, "+1"/"same" noise, or anything unclear.
+
+Rules:
+- Set off_topic_unclear = true ONLY when none of the other four apply.
+- Judge by meaning, not keywords. A question phrased without "?" is still a \
+clarification_question; an "Actually, you need..." correction is an explanation \
+(and often a concrete_suggestion too).
+- This is independent of emotion/frustration — do not consider tone.
+
+Respond with a JSON object with one boolean field per label: \
+concrete_suggestion, explanation, clarification_question, \
+encouragement_positive_reaction, off_topic_unclear."""
+
+# Model + cache for the LLM reply-type path (the default — see
+# interaction_analysis.label_all_reply_types). Cached per-reply by content
+# hash since a corpus has hundreds of replies and `analyze` is re-run often.
+REPLY_TYPE_LLM_MODEL = "llama-3.1-8b-instant"
+REPLY_TYPE_LLM_CACHE_PATH = "data/reply_type_llm_cache.json"
+
 # Very short / low-content replies routed straight to Off-topic / Unclear
 # (the paper flags "+1", "same issue"-style noise). Compared after normalize.
+# Still used by the rule-based label_reply_type, kept available as a
+# non-default alternative (see interaction_analysis.py).
 SHORT_REPLY_TOKENS = {
     "+1", "same", "same here", "same issue", "same problem", "bump", "this",
     "agreed", "lol", "ok", "okay", "yes", "no", "true", "^", "^^",
 }
 SHORT_REPLY_MAX_WORDS = 3  # replies at/under this word count with no rule hit
 
-# ---------------------------------------------------------------------------
-# 3. EMOTION signals (RQ3, 4 labels)
-# ---------------------------------------------------------------------------
-# The paper's four categories: Confusion, Frustration, Gratitude / Positive
-# Reaction, and Unclear / Neutral as the fallback. Applied to EVERY post
-# (initial post and replies), then counted per thread so emotional patterns can
-# be compared across solved / unsolved / unclear threads.
-#
-# Multi-label, like reply-type. The paper says a message is "assigned one of
-# the following labels", but a single post routinely shows two ("why is this
-# still not working???" is confusion AND frustration), and forcing a single
-# label would need an arbitrary tie-break. Thread-level aggregation is what the
-# paper actually uses ("a thread may contain two confusion signals, one
-# frustration signal, and one gratitude signal") and that counts signals, which
-# works the same either way.
-#
-# Confusion and gratitude are matched on WORD BOUNDARIES; frustration keeps
-# substring matching because its rules were already checked against the manual
-# gold labels and changing the matcher would invalidate that agreement score.
-
-# Cues the paper names for confusion: "why", "how do I", "I don't understand",
-# "what should I do?", plus general uncertainty.
-CONFUSION_PHRASES = [
-    "why", "how do i", "how can i", "how would i", "how do you", "how to",
-    "i don't understand", "i dont understand", "don't understand",
-    "dont understand", "i'm confused", "im confused", "confused", "confusing",
-    "not sure", "i'm not sure", "im not sure", "no idea", "i don't know",
-    "i dont know", "don't know how", "dont know how", "what should i do",
-    "what do i do", "what am i doing wrong", "what's wrong", "whats wrong",
-    "does anyone know", "any idea", "can't figure out", "cant figure out",
-    "figure out", "is it possible", "i'm stuck", "im stuck", "stuck",
-]
-
-# Cues the paper names for gratitude / positive reaction: "thanks", "finally",
-# "yay", "it works now".
-GRATITUDE_PHRASES = [
-    "thanks", "thank you", "thx", "tysm", "finally", "yay", "yes it works",
-    "it works now", "works now", "it worked", "that worked", "perfect",
-    "awesome", "amazing", "great", "nice", "appreciate it", "much appreciated",
-    "you're the best", "youre the best", "lifesaver", "life saver",
-    "that helped", "helped a lot", "glad", "no problem", "happy to help",
-]
-
-EMOTION_LABELS = ["Confusion", "Frustration", "Gratitude / Positive Reaction"]
-EMOTION_FALLBACK = "Unclear / Neutral"
-
-# ---------------------------------------------------------------------------
-# 3b. FRUSTRATION signals (one of the four emotion labels above)
-# ---------------------------------------------------------------------------
-# Phrase hits OR any of the regex patterns in helpers (repeated punctuation,
-# letter elongation, caps-lock shouting) mark a post as Frustration.
-
-FRUSTRATION_PHRASES = [
-    "tried everything", "i tried everything", "tried it all", "nothing works",
-    "nothing worked", "nothing i do", "still doesn't work", "still does not work",
-    "still not working", "won't work", "will not work", "can't get it to work",
-    "cant get it to work", "why doesn't", "why does not", "why won't",
-    "why wont", "so frustrating", "i'm frustrated", "im frustrated",
-    "this is annoying", "so annoying", "driving me crazy", "no idea what",
-    "i give up", "hate this", "makes no sense", "doesn't make sense",
-]
-
-# Regex patterns compiled in helpers.detect_frustration:
-#   - repeated punctuation:   ??  !!  ?!  !?!? ...
-#   - letter elongation:      "wooooork", "whyyyy" (a char repeated 3+ times)
-#   - caps-lock shouting:     runs of 4+ uppercase letters ("WORK", "WHY")
-FRUSTRATION_REPEAT_PUNCT = r"[?!]{2,}"
-FRUSTRATION_ELONGATION = r"([a-zA-Z])\1{2,}"
-FRUSTRATION_CAPS = r"\b[A-Z]{4,}\b"
-
-# A lone all-caps token is usually a technical term ("POST", "HTML") or a single
-# emphasized word ("BEFORE"), not shouting. Require at least this many caps runs
-# in one post before treating it as caps-lock frustration.
-FRUSTRATION_CAPS_MIN_RUNS = 2
-
 # Markers that helpers.extract_clean_post_text wraps around rendered Scratch
-# code. Punctuation / caps inside code blocks are not emotional signals, so the
-# frustration detector strips these regions first.
+# code. Used by interaction_analysis.py's rule-based structural rule ("a
+# reply containing a code block is concrete help").
 CODE_BLOCK_MARKERS = ("[Scratch code]", "[/Scratch code]")
+
+# ---------------------------------------------------------------------------
+# 3. EMOTION (thread-level, LLM-classified, 3 labels)
+# ---------------------------------------------------------------------------
+# See src/analysis/emotion_detection.py. Classified by an LLM (Groq) reading
+# the WHOLE thread and annotating it once, not per-post keyword matching —
+# this is what lets "problem cluster x emotion" (which problems cause the
+# most frustration/confusion/happiness) be a thread-level question, matching
+# how problem clusters and outcome are also one judgment per thread.
+#
+# Multi-label: a thread can show more than one (e.g. confused early on, then
+# frustrated). Three categories, chosen for this analysis specifically
+# (narrower than the original 4-category Confusion/Frustration/Gratitude/
+# Unclear scheme):
+#   Frustration   the OP (mainly) expresses frustration: repeated failed
+#                 attempts, annoyance, "why doesn't this work".
+#   Confusion     the OP expresses not understanding what's going on or what
+#                 to do, beyond just asking the original question.
+#   Happiness     the problem was actually solved, AND solved quickly, AND
+#                 the OP expresses genuine positive/happy feeling about it —
+#                 not just any "thanks", and not a slow grind to a fix.
+EMOTION_LABELS = ("Frustration", "Confusion", "Happiness")
+
+EMOTION_LLM_MODEL = "llama-3.1-8b-instant"
+EMOTION_LLM_CACHE_PATH = "data/emotion_llm_cache.json"
+
+# "Happiness" requires the resolution to have come within this many replies.
+# Enforced in CODE (label_thread_emotions gates the LLM's raw positive-
+# reaction read against this number), not left to the model's own arithmetic
+# — a numeric threshold should stay auditable/tunable here rather than
+# depend on an LLM consistently applying "quickly" the same way every time.
+# 3 is a placeholder: solved threads currently average ~6 replies (binary
+# outcome run on the 100-topic corpus), so this picks out the faster end of
+# that distribution, not a validated cutoff.
+HAPPINESS_QUICK_MAX_REPLIES = 3
+
+EMOTION_LLM_SYSTEM_PROMPT = """You are analyzing a discussion thread from the Scratch programming help \
+forum (scratch.mit.edu/discuss), where mostly young users ask for help with \
+Scratch projects and other users reply with help.
+
+You will be given the thread's title, the original poster's (OP) initial \
+post, and every reply in chronological order, each labeled with who wrote \
+it (OP or another user).
+
+Decide which of these apply to the thread as a whole:
+
+- frustration: the OP (mainly) expresses frustration at some point — \
+repeated failed attempts, annoyance, "why doesn't this work", giving up, \
+short/curt replies after multiple failed suggestions. Not just a neutral \
+bug report.
+- confusion: the OP expresses not understanding what is going on or what \
+to do, beyond simply asking their original question — e.g. they don't \
+understand a reply, or seem lost about their own problem as the thread \
+goes on.
+- happy_reaction: the OP expresses genuine positive/happy feeling at some \
+point (excited gratitude, relief, enthusiasm) — NOT just a flat "ok \
+thanks" or "np". Judge this from tone/wording alone; whether it counts as \
+the thread's final "Happiness" label also depends on facts you'll be given \
+below (outcome and how many replies it took), which are applied separately.
+
+A thread can have none, some, or all of these — they are independent, not \
+mutually exclusive.
+
+Respond with a JSON object matching this schema:
+  "frustration": true or false
+  "confusion": true or false
+  "happy_reaction": true or false
+  "evidence": a short quote or paraphrase supporting your decisions, or an \
+empty string if none of the three apply."""
 
 # ---------------------------------------------------------------------------
 # 4. PROBLEM TOPICS (RQ1) — what the thread is about
@@ -462,3 +548,54 @@ FREQUENT_TERM_STOPWORDS = {
 
 # Minimum token length for the frequent-term overview (drops "a", "ok", ...).
 FREQUENT_TERM_MIN_LEN = 3
+
+# ---------------------------------------------------------------------------
+# 5. SCRAPING scope
+# ---------------------------------------------------------------------------
+# The study's deliberate scope (see src/data_collection/topics_scraper.py):
+# only threads with >= this many replies are in-corpus, since RQ2 is about
+# the support children give each other and a thread with no replies contains
+# none. This is scrape_topics()'s actual default now; centralized here so
+# the number and its reasoning live in one place.
+SCRAPE_MIN_REPLIES = 5
+
+# ---------------------------------------------------------------------------
+# 6. PROBLEM CLUSTERING (semantic embeddings — the actual "common problems")
+# ---------------------------------------------------------------------------
+# Discovers recurring problem patterns from title+initial-post embeddings,
+# distinct from and complementary to the PROBLEM_TOPIC_RULES keyword
+# categories above: a "Motion" keyword topic and a "sprite keeps moving
+# after key release" cluster are different questions about the same thread.
+# See src/analysis/problem_clustering.py.
+
+EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"  # small, standard, CPU-friendly
+EMBEDDING_CACHE_DIR = "data/embedding_cache"  # content-hash keyed, one .npz per model
+
+PROBLEM_CLUSTER_RANDOM_STATE = 42  # reproducibility
+
+# k is a HAND-CHOSEN constant, not auto-selected: run
+# `python -m src.main cluster-inspect` on the real corpus, read the printed
+# silhouette / cluster-size / representative-text report, and edit this
+# number. 6 is a placeholder guess, not a validated finding.
+PROBLEM_CLUSTER_K = 6
+
+# Range swept by `cluster-inspect`; auto-clamped at runtime to
+# [2, n_threads - 1] so it degrades sensibly on a small corpus.
+PROBLEM_CLUSTER_K_RANGE = range(4, 16)
+
+# Below this many initial posts, clustering is skipped outright (too few
+# points for any k above to be meaningful); every thread gets
+# PROBLEM_CLUSTER_INSUFFICIENT_DATA_LABEL instead.
+PROBLEM_CLUSTER_MIN_THREADS = 20
+
+PROBLEM_CLUSTER_N_REPRESENTATIVES = 5  # closest-to-centroid texts per cluster
+
+PROBLEM_CLUSTER_INSUFFICIENT_DATA_LABEL = "Other / Unclustered (insufficient data or clustering unavailable)"
+CLUSTER_LABEL_PLACEHOLDER = "Cluster {cluster_id} (unlabeled — run `python -m src.main cluster-inspect`)"
+
+# Hand-maintained cluster_id -> problem_label mapping, filled in by a human
+# after reading representative_texts from cluster-inspect. Lives in data/
+# (gitignored) like validation_sample.csv, NOT here, because cluster
+# identity is scoped to one specific local corpus snapshot + k, not to the
+# codebase.
+CLUSTER_LABELS_PATH = "data/cluster_labels.csv"

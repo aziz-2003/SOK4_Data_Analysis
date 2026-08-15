@@ -9,3 +9,7 @@ data/processed/
 data/results/
 data/
 notebooks/
+
+
+# generated output (plots, exported tables) — regenerate via the pipeline
+out/

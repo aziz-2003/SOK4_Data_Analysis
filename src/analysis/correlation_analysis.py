@@ -1,21 +1,27 @@
 """
 Step 4: correlation analysis between labels and thread outcome.
 
-All analyses use the 3-way outcome (solved / unsolved / unclear), not a binary
-solved flag, per the spec. Operates on the thread-level feature table from
-pipeline.build_thread_features.
+All analyses use the 3-way outcome (solved / unsolved / unknown — see
+config.OUTCOME_LABELS, classified by outcome_labeling.py's LLM pass).
+Operates on the thread-level feature table from pipeline.build_thread_features.
 
 Provides:
-  problem_topic_summary        RQ1: per problem topic, how many threads, their
-                               solved rate and their reply volume
-  request_type_summary         RQ1: same, for the paper's request-type groups
-  reply_type_by_outcome        counts of reply-types grouped by outcome
-  reply_type_solved_rate       per reply-type: solved-rate among threads that
-                               contain that reply-type (the headline question)
-  emotion_by_outcome           RQ3: emotion signal counts x outcome
-  emotion_presence_by_outcome  RQ3: share of threads showing each emotion
-  frustration_by_outcome       thread frustration presence x outcome
-  replies_by_outcome           reply-count distribution per outcome
+  problem_topic_summary          RQ1: per problem topic, how many threads,
+                                 their solved rate and their reply volume
+  request_type_summary           RQ1: same, for the paper's request-type
+                                 groups
+  problem_cluster_summary        per semantic problem cluster: solved/
+                                 unsolved/unknown counts and solved rate
+  problem_cluster_emotion_summary per semantic problem cluster: frustration/
+                                 confusion/happiness rate — which problems
+                                 cause the most of each emotion
+  reply_type_by_outcome          counts of reply-types grouped by outcome
+  reply_type_solved_rate         per reply-type: solved-rate among threads
+                                 that contain that reply-type
+  emotion_by_outcome             RQ3: thread counts per emotion x outcome
+  emotion_presence_by_outcome    RQ3: share of threads showing each emotion
+  frustration_by_outcome         thread frustration presence x outcome
+  replies_by_outcome             reply-count distribution per outcome
 """
 
 import pandas as pd
@@ -23,9 +29,9 @@ import pandas as pd
 from src import config
 from src.analysis.commun_problems import PROBLEM_TOPIC_LABELS, REQUEST_TYPE_LABELS
 
-EMOTION_LABELS = config.EMOTION_LABELS + [config.EMOTION_FALLBACK]
+EMOTION_LABELS = list(config.EMOTION_LABELS)  # ["Frustration", "Confusion", "Happiness"]
 
-OUTCOMES = ["solved", "unsolved", "unclear"]
+OUTCOMES = list(config.OUTCOME_LABELS)  # ["solved", "unsolved", "unknown"]
 REPLY_TYPE_LABELS = config.REPLY_TYPE_LABELS
 
 
@@ -54,9 +60,10 @@ def wilson_ci(successes, n, z=1.96):
 def _label_group_summary(thread_features, labels, prefix, name):
     """Shared body of the two RQ1 tables.
 
-    One row per label: thread count, share of the corpus, the 3-way outcome
-    split among threads carrying that label, and reply volume. Labels are
-    multi-label, so rows overlap and the counts do not sum to the corpus size.
+    One row per label: thread count, share of the corpus, the solved/unsolved
+    outcome split among threads carrying that label, and reply volume. Labels
+    are multi-label, so rows overlap and the counts do not sum to the corpus
+    size.
     """
     rows = []
     total = len(thread_features)
@@ -108,6 +115,69 @@ def request_type_summary(thread_features):
     )
 
 
+def problem_cluster_summary(thread_features):
+    """Priority 3: per problem cluster, solved/unsolved/unknown counts and
+    solved rate. cluster_id is mutually exclusive per thread (unlike the
+    multi-label problem_topics above), so this groups by cluster_id directly
+    rather than reusing _label_group_summary's per-label boolean-column
+    pattern — a plain groupby guarantees n_threads sums to the corpus size,
+    which the multi-label pattern doesn't by construction.
+
+    solved_rate = solved_threads / number_of_threads (all threads, including
+    unknown — project documentation's preferred definition). solved_rate_known =
+    solved_threads / (solved_threads + unsolved_threads), a separate column
+    (never a silently-swapped denominator) that excludes threads with no
+    outcome evidence, NA where that denominator is 0.
+    """
+    rows = []
+    for cluster_id, sub in thread_features.groupby("cluster_id"):
+        n = len(sub)
+        vc = sub["outcome"].value_counts()
+        solved = int(vc.get("solved", 0))
+        unsolved = int(vc.get("unsolved", 0))
+        unknown = int(vc.get("unknown", 0))
+        lo, hi = wilson_ci(solved, n)
+        known_denom = solved + unsolved
+        rows.append({
+            "cluster_id": int(cluster_id),
+            "problem_label": sub["problem_label"].iloc[0],
+            "number_of_threads": n,
+            "solved_threads": solved,
+            "unsolved_threads": unsolved,
+            "unknown_threads": unknown,
+            "solved_rate": round(solved / n, 3) if n else 0.0,
+            "solved_rate_known": (
+                round(solved / known_denom, 3) if known_denom else pd.NA
+            ),
+            "solved_ci95": f"[{lo:.2f}, {hi:.2f}]",
+            "mean_replies": round(float(sub["n_replies"].mean()), 2) if n else 0.0,
+        })
+    return (
+        pd.DataFrame(rows)
+        .sort_values("number_of_threads", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
+def problem_cluster_reply_type_summary(thread_features):
+    """Sum of each reply type's occurrences per problem cluster — reply-type
+    composition by problem set. Answers "what kind of help do threads about
+    this problem tend to get", as a companion to reply_type_solved_rate
+    (which answers "which reply type goes with a higher solved rate",
+    overall rather than per-cluster).
+    """
+    n_cols = [f"n_{label}" for label in REPLY_TYPE_LABELS]
+    grouped = (
+        thread_features.groupby(["cluster_id", "problem_label"])[n_cols]
+        .sum()
+        .reset_index()
+    )
+    grouped.columns = [
+        c[2:] if c in n_cols else c for c in grouped.columns
+    ]  # strip "n_" from the reply-type columns only
+    return grouped.sort_values("cluster_id").reset_index(drop=True)
+
+
 def reply_type_by_outcome(thread_features, normalize=False):
     """Total reply-type occurrences (summed over threads) grouped by outcome.
 
@@ -125,7 +195,7 @@ def reply_type_by_outcome(thread_features, normalize=False):
 
 def reply_type_solved_rate(thread_features):
     """For each reply-type: among threads containing >=1 reply of that type,
-    what share are solved / unsolved / unclear. Answers the headline question
+    what share are solved / unsolved / unknown. Answers the headline question
     'which reply types go with a higher solved rate?'.
     """
     rows = []
@@ -144,16 +214,16 @@ def reply_type_solved_rate(thread_features):
 
 
 def emotion_by_outcome(thread_features, normalize=False):
-    """RQ3: emotion-signal counts per thread, grouped by outcome.
+    """RQ3: number of threads showing each emotion, grouped by outcome.
 
-    Rows = emotion label, cols = outcome. normalize=True gives the share of an
-    outcome's emotion signals that fall in each category, which is what makes
-    solved and unsolved threads comparable despite unsolved threads being
-    longer.
+    Rows = emotion label, cols = outcome. Emotion is one LLM judgment per
+    thread (not a per-post count, see emotion_detection.py), so this is a
+    thread count, not a signal count; normalize=True gives the share of an
+    outcome's emotion-carrying threads that fall in each category.
     """
-    n_cols = [f"n_{label}" for label in EMOTION_LABELS]
-    grouped = thread_features.groupby("outcome")[n_cols].sum().T
-    grouped.index = [c[2:] for c in grouped.index]
+    has_cols = [f"has_{label}" for label in EMOTION_LABELS]
+    grouped = thread_features.groupby("outcome")[has_cols].sum().T
+    grouped.index = [c[4:] for c in grouped.index]  # strip "has_"
     grouped = grouped.reindex(columns=_order(grouped.columns), fill_value=0)
     if normalize:
         grouped = grouped.div(grouped.sum(axis=0), axis=1).fillna(0).round(3)
@@ -179,7 +249,7 @@ def emotion_presence_by_outcome(thread_features):
 def frustration_by_outcome(thread_features, normalize=False):
     """Thread-level frustration presence x outcome cross-tab."""
     ct = pd.crosstab(
-        thread_features["has_frustration"],
+        thread_features["has_Frustration"],
         thread_features["outcome"],
         normalize="columns" if normalize else False,
     )
@@ -198,12 +268,42 @@ def replies_by_outcome(thread_features):
     return g.reindex(_order(g.index))
 
 
+def problem_cluster_emotion_summary(thread_features):
+    """Which problem clusters are associated with the most frustration,
+    confusion, or happiness (quick-solve positive reaction) — the
+    cluster-x-emotion relationship, same groupby-by-cluster_id shape as
+    problem_cluster_summary (clusters are mutually exclusive per thread, so
+    this is a direct groupby rather than the multi-label boolean-column
+    pattern used for problem_topics).
+    """
+    rows = []
+    for cluster_id, sub in thread_features.groupby("cluster_id"):
+        n = len(sub)
+        row = {
+            "cluster_id": int(cluster_id),
+            "problem_label": sub["problem_label"].iloc[0],
+            "number_of_threads": n,
+        }
+        for label in EMOTION_LABELS:
+            col = f"has_{label}"
+            row[f"{label.lower()}_rate"] = round(float(sub[col].mean()), 3) if n else 0.0
+        rows.append(row)
+    return (
+        pd.DataFrame(rows)
+        .sort_values("number_of_threads", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
 def summary(thread_features):
     """Print all four analyses. Returns a dict of the frames."""
     out = {
         "outcome_counts": thread_features["outcome"].value_counts(),
         "problem_topic_summary": problem_topic_summary(thread_features),
         "request_type_summary": request_type_summary(thread_features),
+        "problem_cluster_summary": problem_cluster_summary(thread_features),
+        "problem_cluster_reply_type_summary": problem_cluster_reply_type_summary(thread_features),
+        "problem_cluster_emotion_summary": problem_cluster_emotion_summary(thread_features),
         "reply_type_by_outcome": reply_type_by_outcome(thread_features),
         "reply_type_by_outcome_norm": reply_type_by_outcome(thread_features, normalize=True),
         "reply_type_solved_rate": reply_type_solved_rate(thread_features),
