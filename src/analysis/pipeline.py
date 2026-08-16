@@ -11,7 +11,7 @@ from src.analysis.commun_problems import (
 from src.analysis.emotion_detection import label_all_emotions
 from src.analysis.interaction_analysis import label_all_reply_types
 from src.analysis.outcome_labeling import label_all_outcomes
-from src.analysis.problem_clustering import cluster_all_problems
+from src.analysis.problem_topic_llm import label_all_problem_topics
 from src.preprocessing.clean_posts import load_structured_posts
 
 REPLY_TYPE_LABELS = config.REPLY_TYPE_LABELS
@@ -25,8 +25,8 @@ def label_posts(topics_path="data/topics.csv", posts_path="data/each_topic.csv",
     return posts
 
 
-def build_thread_features(posts_labeled, thread_outcomes, problems=None, clusters=None,
-                          emotions=None):
+def build_thread_features(posts_labeled, thread_outcomes, problems=None,
+                          problem_topics=None, emotions=None):
     replies = posts_labeled[~posts_labeled["is_initial_post"]]
     exploded = replies.explode("reply_types")
 
@@ -57,8 +57,16 @@ def build_thread_features(posts_labeled, thread_outcomes, problems=None, cluster
 
     if problems is None:
         problems = label_all_problems(posts_labeled)
+    if problem_topics is None:
+        problem_topics = label_all_problem_topics(posts_labeled)
+
     feats = feats.merge(
-        problems[["topic_id", "problem_topics", "request_types"]],
+        problems[["topic_id", "request_types"]],
+        on="topic_id", how="left",
+    )
+    feats = feats.merge(
+        problem_topics[["topic_id", "problem_topics", "primary_problem_topic",
+                        "problem_topic_id"]],
         on="topic_id", how="left",
     )
     feats["problem_topics"] = feats["problem_topics"].apply(
@@ -72,15 +80,9 @@ def build_thread_features(posts_labeled, thread_outcomes, problems=None, cluster
     for label in REQUEST_TYPE_LABELS:
         feats[f"request_{label}"] = feats["request_types"].apply(lambda v: label in v)
 
-    if clusters is None:
-        clusters = cluster_all_problems(posts_labeled)
-    feats = feats.merge(
-        clusters[["topic_id", "cluster_id", "problem_label"]],
-        on="topic_id", how="left",
-    )
-    feats["cluster_id"] = feats["cluster_id"].fillna(-1).astype(int)
-    feats["problem_label"] = feats["problem_label"].fillna(
-        config.PROBLEM_CLUSTER_INSUFFICIENT_DATA_LABEL
+    feats["cluster_id"] = feats["problem_topic_id"].fillna(-1).astype(int)
+    feats["problem_label"] = feats["primary_problem_topic"].fillna(
+        config.PROBLEM_TOPIC_FALLBACK
     )
 
     return feats

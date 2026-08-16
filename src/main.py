@@ -9,9 +9,28 @@ def _paths(use_sample):
     return "data/topics.csv", "data/each_topic.csv"
 
 
-def scrape(max_topics, use_sample):
+def _stage(number, total, description):
+    print(f"\n{'=' * 70}")
+    print(f"[{number}/{total}] {description}")
+    print(f"{'=' * 70}\n", flush=True)
+
+
+def _require_groq_key():
+    import os
+
+    if not os.environ.get("GROQ_API_KEY"):
+        raise SystemExit(
+            "GROQ_API_KEY is not set. The labeling steps run on an LLM (Groq) — "
+            "get a free key at console.groq.com and run e.g. "
+            "`GROQ_API_KEY=... python -m src.main all`.\n"
+            "Stopping now so you do not scrape for several minutes and only "
+            "then hit this error."
+        )
+
+
+def scrape(max_topics, use_sample, min_replies):
     topics_path, posts_path = _paths(use_sample)
-    topics_scraper.scrape_topics(max_topics=max_topics, out_path=topics_path)
+    topics_scraper.scrape_topics(max_topics=max_topics, out_path=topics_path, min_replies=min_replies)
     each_topic_scraper.scrape_each_topic(topics_path=topics_path, out_path=posts_path)
 
 
@@ -20,6 +39,7 @@ def analyze(use_sample):
     from src.analysis.emotion_detection import label_all_emotions
     from src.analysis.outcome_labeling import label_all_outcomes
     from src.analysis.pipeline import run_and_save
+    from src.analysis.problem_topic_llm import label_all_problem_topics
     from src.analysis.validation import compute_agreement, export_validation_sample
     from src.visualization.plots import plot_all
 
@@ -35,7 +55,9 @@ def analyze(use_sample):
 
     outcomes = label_all_outcomes(posts_labeled)
     emotions = label_all_emotions(posts_labeled, outcomes)
-    sample_path = export_validation_sample(posts_labeled, outcomes, emotions)
+    problem_topics = label_all_problem_topics(posts_labeled)
+    sample_path = export_validation_sample(posts_labeled, outcomes, emotions,
+                                           problem_topics)
 
     agreement = compute_agreement(sample_path)
     if agreement:
@@ -111,9 +133,42 @@ def cluster_inspect(use_sample):
 
     sig = cluster_signature(corpus["topic_id"], k, config.EMBEDDING_MODEL_NAME)
     write_cluster_label_sheet(reps, sig)
-    print("\nedit data/cluster_labels.csv's problem_label column, then run "
-          "`python -m src.main analyze` to pick the labels up. To change k, "
-          "edit config.PROBLEM_CLUSTER_K and re-run this command.")
+    print("\nthis command is exploratory only — `analyze` does NOT read "
+          "data/cluster_labels.csv. Problem labels come from the LLM "
+          "classifier in src/analysis/problem_topic_llm.py, so no manual "
+          "labeling is needed. Use the clusters above to check whether the "
+          "taxonomy in config.PROBLEM_TOPIC_RULES is missing a category. To "
+          "change k, edit config.PROBLEM_CLUSTER_K and re-run.")
+
+
+def run_all(max_topics, use_sample, min_replies, skip_scrape):
+    from src.analysis.problem_topic_llm import label_all_problem_topics
+    from src.preprocessing.clean_posts import load_structured_posts
+
+    _require_groq_key()
+    topics_path, posts_path = _paths(use_sample)
+
+    if skip_scrape:
+        print(f"--skip-scrape: reusing {topics_path} and {posts_path}")
+    else:
+        _stage(1, 4, f"scraping up to {max_topics} topics "
+                     f"(at least {min_replies} replies each)")
+        topics_scraper.scrape_topics(max_topics=max_topics, out_path=topics_path,
+                                     min_replies=min_replies)
+
+        _stage(2, 4, "scraping every post of each topic")
+        each_topic_scraper.scrape_each_topic(topics_path=topics_path,
+                                             out_path=posts_path)
+
+    _stage(3, 4, "labeling each thread's problem with the LLM")
+    posts = load_structured_posts(topics_path, posts_path)
+    problem_topics = label_all_problem_topics(posts)
+    print(f"labeled {len(problem_topics)} threads")
+    print("\nprimary problem topics:")
+    print(problem_topics["primary_problem_topic"].value_counts().to_string())
+
+    _stage(4, 4, "outcome, reply-type and emotion labeling + analysis")
+    analyze(use_sample)
 
 
 def main():
@@ -122,6 +177,8 @@ def main():
 
     p_scrape = sub.add_parser("scrape", help="collect data from the Scratch forum")
     p_scrape.add_argument("--max-topics", type=int, default=100)
+    p_scrape.add_argument("--min-replies", type=int, default=1,
+                          help="only keep topics with at least this many replies")
     p_scrape.add_argument("--sample", action="store_true",
                           help="write to data/sample_*.csv instead of data/*.csv")
 
@@ -131,17 +188,29 @@ def main():
                            help="use data/sample_*.csv")
 
     p_cluster = sub.add_parser("cluster-inspect",
-                               help="pick PROBLEM_CLUSTER_K and refresh data/cluster_labels.csv")
+                               help="exploratory clustering only — does not feed `analyze`")
     p_cluster.add_argument("--sample", action="store_true",
                            help="use data/sample_*.csv")
 
+    p_all = sub.add_parser("all", help="scrape, label with the LLM, then analyze "
+                                       "(needs GROQ_API_KEY)")
+    p_all.add_argument("--max-topics", type=int, default=300)
+    p_all.add_argument("--min-replies", type=int, default=2,
+                       help="only keep topics with at least this many replies")
+    p_all.add_argument("--skip-scrape", action="store_true",
+                       help="reuse the existing CSVs instead of scraping again")
+    p_all.add_argument("--sample", action="store_true",
+                       help="use data/sample_*.csv")
+
     args = parser.parse_args()
     if args.command == "scrape":
-        scrape(args.max_topics, args.sample)
+        scrape(args.max_topics, args.sample, args.min_replies)
     elif args.command == "analyze":
         analyze(args.sample)
     elif args.command == "cluster-inspect":
         cluster_inspect(args.sample)
+    elif args.command == "all":
+        run_all(args.max_topics, args.sample, args.min_replies, args.skip_scrape)
 
 
 if __name__ == "__main__":

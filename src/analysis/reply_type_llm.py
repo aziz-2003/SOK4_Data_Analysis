@@ -31,7 +31,7 @@ def _fetch_reply_type(text):
         system_prompt=config.REPLY_TYPE_LLM_SYSTEM_PROMPT,
         user_content=f"Reply:\n\n{text}",
         schema_model=ReplyTypeLabels,
-        max_completion_tokens=1536,
+        max_completion_tokens=192,
         feature_description="Reply-type labeling",
     )
     return {field: getattr(result, field) for field in config.REPLY_TYPE_LLM_FIELD_LABELS}

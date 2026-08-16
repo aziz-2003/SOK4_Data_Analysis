@@ -25,7 +25,7 @@ def _fetch_emotions(transcript):
         system_prompt=config.EMOTION_LLM_SYSTEM_PROMPT,
         user_content=transcript,
         schema_model=ThreadEmotions,
-        max_completion_tokens=2048,
+        max_completion_tokens=512,
         feature_description="Emotion labeling",
     )
     return {

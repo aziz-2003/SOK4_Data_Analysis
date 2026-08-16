@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from pathlib import Path
 
@@ -107,22 +107,55 @@ def parallel_map(fn, items, max_workers=5):
         return list(executor.map(fn, items))
 
 
-def parallel_cached_map(fetch_fn, items, key_fn, cache_path, max_workers=5):
+def parallel_cached_map(fetch_fn, items, key_fn, cache_path, max_workers=5,
+                        save_every=10, progress=True):
     cache = load_json_cache(cache_path)
     keys = [content_hash(key_fn(item)) for item in items]
     missing_keys = sorted({k for k in keys if k not in cache})
 
-    if missing_keys:
-        key_to_item = {}
-        for k, item in zip(keys, items):
-            key_to_item.setdefault(k, item)
-        missing_items = [key_to_item[k] for k in missing_keys]
+    if not missing_keys:
+        return [cache[k] for k in keys]
 
-        results = parallel_map(fetch_fn, missing_items, max_workers=max_workers)
-        for k, res in zip(missing_keys, results):
-            cache[k] = res
-        save_json_cache(cache_path, cache)
+    key_to_item = {}
+    for k, item in zip(keys, items):
+        key_to_item.setdefault(k, item)
 
+    total = len(missing_keys)
+    if progress:
+        print(f"{cache_path}: {len(cache)} cached, {total} to fetch", flush=True)
+
+    lock = threading.Lock()
+    done = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {
+            executor.submit(fetch_fn, key_to_item[k]): k for k in missing_keys
+        }
+        try:
+            for future in as_completed(futures):
+                key = futures[future]
+                result = future.result()
+                with lock:
+                    cache[key] = result
+                    done += 1
+                    if done % save_every == 0:
+                        save_json_cache(cache_path, cache)
+                        if progress:
+                            print(f"  {done}/{total} labeled", flush=True)
+        except BaseException:
+            for pending in futures:
+                pending.cancel()
+            with lock:
+                save_json_cache(cache_path, cache)
+            if progress:
+                print(f"  interrupted after {done}/{total} — progress saved to "
+                      f"{cache_path}, rerun to resume", flush=True)
+            raise
+        finally:
+            with lock:
+                save_json_cache(cache_path, cache)
+
+    if progress and done % save_every:
+        print(f"  {done}/{total} labeled", flush=True)
     return [cache[k] for k in keys]
 
 

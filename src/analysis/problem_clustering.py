@@ -60,6 +60,7 @@ def embed_texts(texts, model_name=config.EMBEDDING_MODEL_NAME,
     missing_hashes = sorted({h for h in hashes if h not in cache})
 
     if missing_hashes:
+        print(f"embed_texts: loading model {model_name} (downloads on first run)...")
         try:
             from sentence_transformers import SentenceTransformer
             model = SentenceTransformer(model_name)
@@ -72,10 +73,12 @@ def embed_texts(texts, model_name=config.EMBEDDING_MODEL_NAME,
         for h, t in zip(hashes, texts):
             hash_to_text.setdefault(h, t)
         missing_texts = [hash_to_text[h] for h in missing_hashes]
+        print(f"embed_texts: encoding {len(missing_texts)} texts...")
         vectors = model.encode(missing_texts, show_progress_bar=False)
         for h, v in zip(missing_hashes, vectors):
             cache[h] = np.asarray(v, dtype=np.float32)
         _save_cache(cache_path, cache)
+        print("embed_texts: done, cached to disk.")
 
     return np.stack([cache[h] for h in hashes])
 
@@ -89,12 +92,13 @@ def sweep_k(embeddings, k_values=None, random_state=config.PROBLEM_CLUSTER_RANDO
 
     candidates = sorted({min(max(k, 2), n - 1) for k in k_values})
     rows = []
-    for k in candidates:
+    for i, k in enumerate(candidates, start=1):
         model = KMeans(n_clusters=k, random_state=random_state, n_init="auto")
         labels = model.fit_predict(embeddings)
         sil = silhouette_score(embeddings, labels) if len(set(labels)) > 1 else float("nan")
         sizes = pd.Series(labels).value_counts().sort_index().tolist()
         rows.append({"k": k, "silhouette": round(float(sil), 3), "cluster_sizes": sizes})
+        print(f"sweep_k: {i}/{len(candidates)} done (k={k}, silhouette={round(float(sil), 3)})")
     return pd.DataFrame(rows)
 
 
