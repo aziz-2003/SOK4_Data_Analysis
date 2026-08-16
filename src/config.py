@@ -1,4 +1,4 @@
-GROQ_MAX_CONCURRENCY = 5
+GROQ_MAX_CONCURRENCY = 3
 
 OUTCOME_LABELS = ("solved", "unsolved", "unknown")
 
@@ -284,6 +284,87 @@ PROBLEM_TOPIC_RULES = {
 }
 
 PROBLEM_TOPIC_FALLBACK = "Other / Unclear"
+
+PROBLEM_TOPIC_LLM_MODEL = "llama-3.1-8b-instant"
+PROBLEM_TOPIC_LLM_CACHE_PATH = "data/problem_topic_llm_cache.json"
+
+PROBLEM_TOPIC_LLM_FIELD_LABELS = {
+    "motion": "Motion",
+    "looks": "Looks",
+    "sound": "Sound",
+    "events": "Events",
+    "control": "Control",
+    "sensing": "Sensing",
+    "operators": "Operators",
+    "variables": "Variables",
+    "my_blocks": "My Blocks",
+    "clones": "Clones",
+    "saving_progress": "Saving progress",
+    "project_runs_slow": "Project runs slow",
+    "scratch_website_problems": "Scratch website problems",
+    "other_unclear": PROBLEM_TOPIC_FALLBACK,
+}
+
+PROBLEM_TOPIC_LLM_SYSTEM_PROMPT = """You are analyzing the opening question of a discussion thread from the \
+Scratch programming help forum (scratch.mit.edu/discuss), where mostly young \
+users ask for help with their Scratch projects.
+
+You are given the thread's title and the original poster's first post. \
+Rendered Scratch code is wrapped in [Scratch code] ... [/Scratch code] markers.
+
+Decide which of these problem categories the thread is about. Assign each as \
+true or false. A thread can have MORE THAN ONE category (multi-label) — most \
+real questions touch one to three.
+
+- motion: movement, gliding, jumping, platformer physics, gravity, velocity, \
+friction, direction/rotation, steering, following, scrolling or camera \
+movement, projectiles.
+- looks: costumes, backdrops, size and scaling, graphic effects, pen drawing \
+and stamping, animation, layers, showing/hiding, rendering, on-screen text.
+- sound: sounds, music, notes, volume, tempo, instruments.
+- events: broadcasts and receiving messages, the green flag, hat blocks, \
+key-press and click events, the stop button.
+- control: loops (forever, repeat, repeat until), waits, conditionals, nested \
+logic, stopping scripts, run-without-screen-refresh.
+- sensing: touching and collision detection, hitboxes, detecting overlap or \
+proximity, distance, the mouse pointer, edge detection, bouncing, the timer, \
+ask-and-wait.
+- operators: math and arithmetic, rounding, decimals, random numbers, modulo, \
+angles and trigonometry, booleans, string handling (join, letter of, length \
+of, split, parsing), algorithms.
+- variables: variables and lists, counters, indexes, inventories, scores.
+- my_blocks: custom blocks, defining procedures, parameters and arguments, \
+recursion.
+- clones: creating or deleting clones, clone IDs, per-clone state and \
+behaviour.
+- saving_progress: save and load systems, save codes, cloud variables and \
+cloud data, encoding/decoding, leaderboards, high scores, persisting progress.
+- project_runs_slow: lag, low frame rate, poor performance, optimization, \
+memory use, freezing or crashing.
+- scratch_website_problems: problems with the Scratch site or account rather \
+than the user's own project code — logging in, passwords, bans, the Scratch \
+Team, comments, sharing, the project editor, the forums, profiles, uploads, \
+studios.
+- other_unclear: none of the categories above apply.
+
+Rules:
+- Judge by the underlying programming problem, not by vocabulary. Generic help \
+phrasing ("please help", "it doesn't work", "my game is broken") carries no \
+topic information on its own — infer the category from what the project \
+actually does and what is going wrong.
+- Set other_unclear = true ONLY when none of the other thirteen apply.
+- Be willing to assign several categories when the question genuinely spans \
+them, but do not add a category that is only mentioned in passing.
+
+Also choose primary_topic: the single category that best describes the core \
+problem the poster needs solved. It MUST be one of the categories you marked \
+true.
+
+Respond with a JSON object with one boolean field per category (motion, \
+looks, sound, events, control, sensing, operators, variables, my_blocks, \
+clones, saving_progress, project_runs_slow, scratch_website_problems, \
+other_unclear) plus a primary_topic field holding one of those same field \
+names as a string."""
 
 REQUEST_TYPE_RULES = {
     "Debugging Problem": [

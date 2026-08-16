@@ -25,7 +25,7 @@ def _fetch_outcome(transcript):
         system_prompt=config.OUTCOME_LLM_SYSTEM_PROMPT,
         user_content=transcript,
         schema_model=OutcomeLabel,
-        max_completion_tokens=2048,
+        max_completion_tokens=512,
         feature_description="Outcome labeling",
     )
     return {"outcome": result.outcome, "evidence": result.evidence}

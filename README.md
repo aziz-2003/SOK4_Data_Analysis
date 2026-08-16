@@ -26,7 +26,7 @@ Install the dependencies:
 pip install -r requirements.txt
 ```
 
-The analysis uses an LLM through **Groq** for outcome, reply-type, and emotion classification.
+The analysis uses an LLM through **Groq** to classify each thread's problem topic, outcome, reply types, and emotions.
 
 Create a free API key at `console.groq.com` and set it before running the analysis.
 
@@ -46,75 +46,29 @@ export GROQ_API_KEY="your_key_here"
 
 ## Run the Project
 
-### 1. Scrape Scratch Forum Topics
+```bash
+python -m src.main all
+```
 
-Scrape discussions from the Scratch forum:
+It runs four stages:
+
+```text
+[1/4] scrape the topic list from the Scratch forum
+[2/4] scrape every post of each topic
+[3/4] label each thread's problem with the LLM
+[4/4] outcome, reply-type and emotion labeling + analysis
+```
+
+Options:
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--max-topics` | `300` | how many topics to collect |
+| `--min-replies` | `2` | only keep topics with at least this many replies |
+| `--skip-scrape` | off | reuse the existing CSVs instead of scraping again |
+
+If data is already scraped, re-run without collecting it again:
 
 ```bash
-python -m src.main scrape --max-topics 100
-```
-
-This creates:
-
-```text
-data/topics.csv
-data/each_topic.csv
-```
-
----
-
-### 2. Cluster the Topics into Common Problems
-
-Run the clustering step:
-
-```bash
-python -m src.main cluster-inspect
-```
-
-The discussions are grouped according to similar programming problems.
-
-This creates:
-
-```text
-data/cluster_labels.csv
-```
-
----
-
-### 3. Label the Clusters Manually
-
-Open:
-
-```text
-data/cluster_labels.csv
-```
-
-For every generated cluster, manually fill in the:
-
-```text
-problem_label
-```
-
-column with a meaningful name describing the common problem represented by that cluster.
-
-For example:
-
-```text
-Collision Detection
-Clones and Sprites
-Scrolling and Camera
-Variables and Lists
-Events and Timing
-```
-
-Save the file when all clusters have been labeled.
-
----
-
-### 4. Run the Analysis
-
-After the clusters have been manually labeled, run:
-
-```bash
-python -m src.main analyze
+python -m src.main all --skip-scrape
 ```

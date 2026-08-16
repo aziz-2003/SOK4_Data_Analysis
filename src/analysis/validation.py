@@ -7,6 +7,7 @@ def export_validation_sample(
     posts_labeled,
     thread_outcomes,
     thread_emotions,
+    thread_problem_topics=None,
     out_path="data/validation_sample.csv",
     n_replies=40,
     n_initial=10,
@@ -21,11 +22,23 @@ def export_validation_sample(
     outcome_map = thread_outcomes.set_index("topic_id")["outcome"].to_dict()
     emotions_by_topic = thread_emotions.set_index("topic_id")
 
+    topics_map = {}
+    if thread_problem_topics is not None:
+        topics_map = (
+            thread_problem_topics.set_index("topic_id")["problem_topics"]
+            .apply(lambda v: "; ".join(v) if isinstance(v, list) else "")
+            .to_dict()
+        )
+
     df = posts_labeled.copy()
     df["auto_outcome_thread"] = df["topic_id"].map(outcome_map)
     df["auto_reply_types"] = df["reply_types"].apply(
         lambda x: "; ".join(x) if isinstance(x, list) else ""
     )
+    df["auto_problem_topics"] = [
+        topics_map.get(topic_id, "") if initial else ""
+        for topic_id, initial in zip(df["topic_id"], df["is_initial_post"])
+    ]
     df["auto_frustration"] = df["topic_id"].map(emotions_by_topic["frustration"])
     df["auto_confusion"] = df["topic_id"].map(emotions_by_topic["confusion"])
     df["auto_happiness"] = df["topic_id"].map(emotions_by_topic["happiness"])
@@ -41,12 +54,13 @@ def export_validation_sample(
 
     cols = [
         "topic_id", "post_order", "user", "is_initial_post", "post",
-        "auto_outcome_thread", "auto_reply_types",
+        "auto_outcome_thread", "auto_reply_types", "auto_problem_topics",
         "auto_frustration", "auto_confusion", "auto_happiness",
     ]
     sheet = sample[cols].copy()
     sheet["gold_outcome"] = ""
     sheet["gold_reply_types"] = ""
+    sheet["gold_problem_topics"] = ""
     sheet["gold_frustration"] = ""
     sheet["gold_confusion"] = ""
     sheet["gold_happiness"] = ""
@@ -63,8 +77,8 @@ def _has_gold_labels(path):
         df = pd.read_csv(path, dtype=str).fillna("")
     except Exception:
         return False
-    for col in ("gold_outcome", "gold_reply_types", "gold_frustration",
-                "gold_confusion", "gold_happiness"):
+    for col in ("gold_outcome", "gold_reply_types", "gold_problem_topics",
+                "gold_frustration", "gold_confusion", "gold_happiness"):
         if col in df.columns and df[col].astype(str).str.strip().ne("").any():
             return True
     return False
@@ -72,8 +86,8 @@ def _has_gold_labels(path):
 
 def compute_agreement(filled_path="data/validation_sample.csv"):
     df = pd.read_csv(filled_path, dtype=str).fillna("")
-    for col in ("gold_outcome", "gold_reply_types", "gold_frustration",
-                "gold_confusion", "gold_happiness"):
+    for col in ("gold_outcome", "gold_reply_types", "gold_problem_topics",
+                "gold_frustration", "gold_confusion", "gold_happiness"):
         if col in df.columns:
             df[col] = df[col].astype(str).str.strip()
     is_reply = df["is_initial_post"].astype(str).str.strip().str.lower().ne("true")
@@ -81,22 +95,16 @@ def compute_agreement(filled_path="data/validation_sample.csv"):
 
     rt = df[is_reply & df["gold_reply_types"].ne("")]
     if len(rt):
-        tp = fp = fn = 0
-        exact = 0
-        for _, r in rt.iterrows():
-            auto = _to_set(r["auto_reply_types"])
-            gold = _to_set(r["gold_reply_types"])
-            tp += len(auto & gold)
-            fp += len(auto - gold)
-            fn += len(gold - auto)
-            exact += int(auto == gold)
-        prec = tp / (tp + fp) if (tp + fp) else 0.0
-        rec = tp / (tp + fn) if (tp + fn) else 0.0
-        f1 = 2 * prec * rec / (prec + rec) if (prec + rec) else 0.0
-        results["reply_type"] = {
-            "n": len(rt), "precision": round(prec, 3), "recall": round(rec, 3),
-            "micro_f1": round(f1, 3), "exact_match": round(exact / len(rt), 3),
-        }
+        results["reply_type"] = _multilabel_scores(
+            rt, "auto_reply_types", "gold_reply_types"
+        )
+
+    if "gold_problem_topics" in df.columns:
+        pt = df[~is_reply & df["gold_problem_topics"].ne("")]
+        if len(pt):
+            results["problem_topic"] = _multilabel_scores(
+                pt, "auto_problem_topics", "gold_problem_topics"
+            )
 
     for task, gold_col, auto_col in (
         ("frustration", "gold_frustration", "auto_frustration"),
@@ -122,6 +130,25 @@ def compute_agreement(filled_path="data/validation_sample.csv"):
     return results
 
 
+def _multilabel_scores(frame, auto_col, gold_col):
+    tp = fp = fn = 0
+    exact = 0
+    for _, r in frame.iterrows():
+        auto = _to_set(r[auto_col])
+        gold = _to_set(r[gold_col])
+        tp += len(auto & gold)
+        fp += len(auto - gold)
+        fn += len(gold - auto)
+        exact += int(auto == gold)
+    prec = tp / (tp + fp) if (tp + fp) else 0.0
+    rec = tp / (tp + fn) if (tp + fn) else 0.0
+    f1 = 2 * prec * rec / (prec + rec) if (prec + rec) else 0.0
+    return {
+        "n": len(frame), "precision": round(prec, 3), "recall": round(rec, 3),
+        "micro_f1": round(f1, 3), "exact_match": round(exact / len(frame), 3),
+    }
+
+
 def _to_set(value):
     if not isinstance(value, str) or not value.strip():
         return set()
@@ -141,10 +168,13 @@ if __name__ == "__main__":
     from src.analysis.emotion_detection import label_all_emotions
     from src.analysis.outcome_labeling import label_all_outcomes
     from src.analysis.pipeline import run
+    from src.analysis.problem_topic_llm import label_all_problem_topics
 
     posts_labeled, _ = run("data/sample_topics.csv", "data/sample_each_topic.csv")
     outcomes = label_all_outcomes(posts_labeled)
     emotions = label_all_emotions(posts_labeled, outcomes)
+    problem_topics = label_all_problem_topics(posts_labeled)
     path = export_validation_sample(posts_labeled, outcomes, emotions,
+                                    problem_topics,
                                     out_path="data/validation_sample.csv")
     print("wrote", path)

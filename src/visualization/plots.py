@@ -67,14 +67,13 @@ def plot_cluster_counts(thread_features, out_dir="data/results"):
     df = ca.problem_cluster_summary(thread_features)
     df = df[df["cluster_id"] != -1].set_index("problem_label")
     if df.empty:
-        print("plot_cluster_counts: no clustered threads yet (insufficient "
-              "data or embedding model unavailable) — skipping.")
+        print("plot_cluster_counts: no labeled threads yet — skipping.")
         return None
     ax = df["number_of_threads"].sort_values().plot(kind="barh", figsize=(9, 6),
                                                      color="#00838f")
-    ax.set_title("Problem clusters by number of threads")
+    ax.set_title("Primary problem topics by number of threads")
     ax.set_xlabel("threads")
-    ax.set_ylabel("problem cluster")
+    ax.set_ylabel("primary problem topic")
     plt.tight_layout()
     path = f"{out_dir}/problem_cluster_counts.png"
     plt.savefig(path, dpi=120)
@@ -87,7 +86,7 @@ def plot_cluster_solved_rate(thread_features, out_dir="data/results"):
     df = ca.problem_cluster_summary(thread_features)
     df = df[df["cluster_id"] != -1].set_index("problem_label")
     if df.empty:
-        print("plot_cluster_solved_rate: no clustered threads yet — skipping.")
+        print("plot_cluster_solved_rate: no labeled threads yet — skipping.")
         return None
     df["unsolved_rate"] = df["unsolved_threads"] / df["number_of_threads"]
     df["unknown_rate"] = df["unknown_threads"] / df["number_of_threads"]
@@ -96,9 +95,9 @@ def plot_cluster_solved_rate(thread_features, out_dir="data/results"):
     outcomes = ["solved", "unsolved", "unknown"]
     ax = df[cols].plot(kind="barh", stacked=True, figsize=(10, 6),
                        color=[OUTCOME_COLORS[o] for o in outcomes])
-    ax.set_title("Outcome distribution within each problem cluster")
+    ax.set_title("Outcome distribution within each primary problem topic")
     ax.set_xlabel("share of threads")
-    ax.set_ylabel("problem cluster")
+    ax.set_ylabel("primary problem topic")
     ax.legend(outcomes, title="outcome", bbox_to_anchor=(1.01, 1), loc="upper left")
     plt.tight_layout()
     path = f"{out_dir}/problem_cluster_solved_rate.png"
@@ -112,7 +111,7 @@ def plot_cluster_solved_rate_vs_replies(thread_features, out_dir="data/results")
     df = ca.problem_cluster_summary(thread_features)
     df = df[df["cluster_id"] != -1]
     if df.empty:
-        print("plot_cluster_solved_rate_vs_replies: no clustered threads yet — skipping.")
+        print("plot_cluster_solved_rate_vs_replies: no labeled threads yet — skipping.")
         return None
     fig, ax = plt.subplots(figsize=(9, 6))
     ax.scatter(df["mean_replies"], df["solved_rate"],
@@ -121,7 +120,7 @@ def plot_cluster_solved_rate_vs_replies(thread_features, out_dir="data/results")
     for _, row in df.iterrows():
         ax.annotate(row["problem_label"], (row["mean_replies"], row["solved_rate"]),
                    fontsize=8, xytext=(6, 4), textcoords="offset points")
-    ax.set_title("Solved rate vs engagement, by problem cluster\n"
+    ax.set_title("Solved rate vs engagement, by primary problem topic\n"
                  "(point size = number of threads)")
     ax.set_xlabel("mean replies per thread (engagement)")
     ax.set_ylabel("solved rate")
@@ -138,13 +137,13 @@ def plot_cluster_reply_type_sums(thread_features, out_dir="data/results"):
     df = ca.problem_cluster_reply_type_summary(thread_features)
     df = df[df["cluster_id"] != -1].set_index("problem_label")
     if df.empty:
-        print("plot_cluster_reply_type_sums: no clustered threads yet — skipping.")
+        print("plot_cluster_reply_type_sums: no labeled threads yet — skipping.")
         return None
     cols = [c for c in ca.REPLY_TYPE_LABELS if c in df.columns]
     ax = df[cols].plot(kind="barh", stacked=True, figsize=(11, 6))
-    ax.set_title("Reply-type composition (sum of occurrences) by problem cluster")
+    ax.set_title("Reply-type composition (sum of occurrences) by primary problem topic")
     ax.set_xlabel("total reply-type occurrences")
-    ax.set_ylabel("problem cluster")
+    ax.set_ylabel("primary problem topic")
     ax.legend(title="reply type", bbox_to_anchor=(1.01, 1), loc="upper left")
     plt.tight_layout()
     path = f"{out_dir}/problem_cluster_reply_type_sums.png"
@@ -161,15 +160,15 @@ def plot_cluster_emotion_rates(thread_features, out_dir="data/results"):
     df = ca.problem_cluster_emotion_summary(thread_features)
     df = df[df["cluster_id"] != -1].set_index("problem_label")
     if df.empty:
-        print("plot_cluster_emotion_rates: no clustered threads yet — skipping.")
+        print("plot_cluster_emotion_rates: no labeled threads yet — skipping.")
         return None
     cols = [f"{label.lower()}_rate" for label in ca.EMOTION_LABELS]
     df = df.sort_values(cols[0])
     ax = df[cols].plot(kind="barh", figsize=(10, 6),
                        color=[EMOTION_COLORS[label] for label in ca.EMOTION_LABELS])
-    ax.set_title("Emotion rates by problem cluster")
-    ax.set_xlabel("share of threads in cluster")
-    ax.set_ylabel("problem cluster")
+    ax.set_title("Emotion rates by primary problem topic")
+    ax.set_xlabel("share of threads in topic")
+    ax.set_ylabel("primary problem topic")
     ax.legend(ca.EMOTION_LABELS, title="emotion", bbox_to_anchor=(1.01, 1), loc="upper left")
     plt.tight_layout()
     path = f"{out_dir}/problem_cluster_emotion_rates.png"
